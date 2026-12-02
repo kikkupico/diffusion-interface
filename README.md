@@ -2,6 +2,8 @@
 
 [![tests](https://github.com/kikkupico/diffusion-interface/actions/workflows/tests.yml/badge.svg)](https://github.com/kikkupico/diffusion-interface/actions/workflows/tests.yml)
 
+**[Live demo and intro →](https://kikkupico.github.io/diffusion-interface/)**
+
 **A diffusion-style interface to LLM agents. You refine a page in passes instead of chatting about it.**
 
 ![Rough notes with a // comment on the left, the agent's first pass on the right](docs/before-after.png)
