@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -1442,6 +1443,16 @@ def _documents_dir(base_dir: Path) -> Path:
     return base_dir / "diffusions"
 
 
+class _HTTPServer(ThreadingHTTPServer):
+    daemon_threads = True  # long-poll threads must not block shutdown
+
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind calls socket.getfqdn(), a reverse DNS lookup that can stall for many
+        # seconds on some Macs and CI runners. The name is never used, so skip it.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
+
+
 def create_server(
     host: str = "127.0.0.1",
     port: int = DEFAULT_PORT,
@@ -1454,8 +1465,7 @@ def create_server(
     class BoundHandler(DiffusionInterfaceHandler):
         pass
 
-    ThreadingHTTPServer.daemon_threads = True  # long-poll threads must not block shutdown
-    httpd = ThreadingHTTPServer((host, port), BoundHandler)  # bind first: a taken port must not touch storage
+    httpd = _HTTPServer((host, port), BoundHandler)  # bind first: a taken port must not touch storage
     BoundHandler.store = StateStore(state_path, workspace)
     BoundHandler.engine = DiffusionEngine(BoundHandler.store)
     return httpd
