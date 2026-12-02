@@ -313,14 +313,14 @@
   <!-- INSTALL -->
   <section class="cell white install" id="install">
     <p class="kicker">Install</p>
-    <h2>One command.</h2>
-    <p>Install with the <code>skills</code> CLI. It asks which agents to add it to (Claude Code, Codex, Gemini CLI, Antigravity and others):</p>
-<pre class="has-copy"><button class="copy" data-copy="npx skills add kikkupico/diffusion-interface">copy</button>npx skills add kikkupico/diffusion-interface</pre>
-    <p><strong>Claude Code</strong> can also install it as a plugin. Run these inside Claude Code, then restart it or run <code>/reload-plugins</code>:</p>
+    <h2>Pick your agent.</h2>
+    <p><strong>Claude Code:</strong> install it as a plugin. Run these inside Claude Code, then restart it or run <code>/reload-plugins</code>:</p>
 <pre class="has-copy"><button class="copy" data-copy="/plugin marketplace add kikkupico/diffusion-interface
 /plugin install diffusion-interface@diffusion-interface">copy</button>/plugin marketplace add kikkupico/diffusion-interface
 /plugin install diffusion-interface@diffusion-interface</pre>
     <p>On Claude Code 2.1.275 or later, one line does both: <code>/plugin install diffusion-interface --marketplace kikkupico/diffusion-interface</code>.</p>
+    <p><strong>Other agents</strong> (Codex, Gemini CLI, Antigravity and others): install with the <code>skills</code> CLI, which asks which agents to add it to:</p>
+<pre class="has-copy"><button class="copy" data-copy="npx skills add kikkupico/diffusion-interface">copy</button>npx skills add kikkupico/diffusion-interface</pre>
     <p>No Node? Download just the skill folder. For Claude Code (for Antigravity, use <code>~/.gemini/config/skills</code> in both places):</p>
 <pre class="has-copy"><button class="copy" data-copy="mkdir -p ~/.claude/skills
 curl -sL https://github.com/kikkupico/diffusion-interface/archive/refs/heads/main.tar.gz \

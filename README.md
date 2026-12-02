@@ -52,14 +52,7 @@ Documents are plain folders of HTML versions plus a `tree.json`.
 
 ## Quickstart
 
-The quickest way to install is with the [`skills`](https://www.npmjs.com/package/skills) CLI, which
-asks which agents to install it for (Claude Code, Codex, Gemini CLI, Antigravity and others):
-
-```bash
-npx skills add kikkupico/diffusion-interface
-```
-
-**Claude Code** can also install it as a plugin. Run these inside Claude Code:
+**Claude Code:** install it as a plugin. Run these inside Claude Code:
 
 ```
 /plugin marketplace add kikkupico/diffusion-interface
@@ -69,6 +62,13 @@ npx skills add kikkupico/diffusion-interface
 On Claude Code 2.1.275 or later, one line does both:
 `/plugin install diffusion-interface --marketplace kikkupico/diffusion-interface`.
 Restart Claude Code (or run `/reload-plugins`) to load it.
+
+**Other agents** (Codex, Gemini CLI, Antigravity and others): install it with the
+[`skills`](https://www.npmjs.com/package/skills) CLI, which asks which agents to install it for:
+
+```bash
+npx skills add kikkupico/diffusion-interface
+```
 
 No Node? Download just the skill folder. For Claude Code:
 
