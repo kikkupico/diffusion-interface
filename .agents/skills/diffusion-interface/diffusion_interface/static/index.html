@@ -273,7 +273,7 @@
       transition: opacity 0.2s;
     }
     /* While diffusing, the page itself looks like it's being re-noised: text breathes in and out
-       of focus under a drifting grain layer and a soft sweep. On completion it "denoises" into place. */
+       of focus under a drifting grain layer and a soft sweep. On completion the text itself "denoises" into place (see denoiseReveal). */
     #notepad.busy { opacity: 0.55; cursor: progress; animation: mf-breathe 2.4s ease-in-out infinite; }
     @keyframes mf-breathe {
       0%, 100% { filter: blur(0); }
@@ -309,14 +309,10 @@
       from { background-position: 130% 0; }
       to { background-position: -130% 0; }
     }
-    #notepad.reveal { animation: mf-reveal 0.9s cubic-bezier(0.2, 0.7, 0.2, 1); }
-    @keyframes mf-reveal {
-      from { filter: blur(10px); opacity: 0.15; }
-      60% { opacity: 1; }
-      to { filter: blur(0); opacity: 1; }
-    }
+    #notepad.denoising { animation: mf-settle 1.3s ease-out; caret-color: transparent; }
+    @keyframes mf-settle { from { opacity: 0.6; } to { opacity: 1; } }
     @media (prefers-reduced-motion: reduce) {
-      #notepad.busy, #notepad.reveal, .editor-wrap.busy::before, .editor-wrap.busy::after { animation: none; }
+      #notepad.busy, #notepad.denoising, .editor-wrap.busy::before, .editor-wrap.busy::after { animation: none; }
     }
     #notepad:empty::before {
       content: attr(data-placeholder);
@@ -694,6 +690,7 @@
 
     // ---------------------------------------------------------------- editor content
     function setNotepadContent(raw, nodeId) {
+      finishDenoise();
       const val = (raw || "").trim();
       lastLoadedNodeId = nodeId;
       lastLoadedContent = val;
@@ -701,7 +698,62 @@
       refreshHighlights();
     }
 
+    // ---------------------------------------------------------------- "denoising" reveal
+    // When a pass lands, the visible text starts as noise and each character settles into place.
+    // Only text nodes change (same lengths), so the DOM, caret offsets and saved HTML are untouched,
+    // and any click or keystroke finishes it instantly.
+    const NOISE = "░▒▓▚▞▖▗▘▝abcdefghijklmnopqrstuvwxyz";
+    let denoise = null;
+    function finishDenoise() {
+      if (!denoise) return;
+      const d = denoise;
+      denoise = null;
+      cancelAnimationFrame(d.raf);
+      d.items.forEach(([t, v]) => { t.nodeValue = v; });
+      notepad.classList.remove("denoising");
+      refreshHighlights();
+    }
+    function denoiseReveal() {
+      finishDenoise();
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const view = notepad.getBoundingClientRect();
+      const items = [];
+      let budget = 6000; // characters; long pages only animate what's on screen
+      const walker = document.createTreeWalker(notepad, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode() && budget > 0) {
+        const t = walker.currentNode;
+        if (!t.nodeValue.trim()) continue;
+        const box = t.parentElement.getBoundingClientRect();
+        if (box.bottom < view.top || box.top > view.bottom) continue;
+        items.push([t, t.nodeValue, Array.from(t.nodeValue, () => Math.random())]);
+        budget -= t.nodeValue.length;
+      }
+      if (!items.length) return;
+      const keep = (c) => /\s/.test(c) || (c >= "\ud800" && c <= "\udfff"); // spaces, emoji halves
+      const start = performance.now(), duration = 1300;
+      denoise = { items, raf: 0 };
+      notepad.classList.add("denoising");
+      const frame = (now) => {
+        if (!denoise) return;
+        const p = Math.min(1, (now - start) / duration);
+        for (const [t, v, seeds] of items) {
+          let out = "";
+          for (let k = 0; k < v.length; k++) {
+            const c = v[k];
+            out += keep(c) || seeds[k] < p * 1.15 - 0.05 ? c : NOISE[(Math.random() * NOISE.length) | 0];
+          }
+          t.nodeValue = out;
+        }
+        if (p < 1) denoise.raf = requestAnimationFrame(frame);
+        else finishDenoise();
+      };
+      denoise.raf = requestAnimationFrame(frame);
+    }
+    ["pointerdown", "keydown", "beforeinput", "paste", "focus"].forEach(ev =>
+      notepad.addEventListener(ev, finishDenoise, true));
+
     function getNotepadHtml() {
+      finishDenoise(); // never read (or save) text mid-scramble
       if (notepad.innerText.trim() === "" && !notepad.querySelector("img, hr, table")) return "";
       return notepad.innerHTML.trim();
     }
@@ -1370,10 +1422,7 @@
           else if (done?.status === "cancelled") toast("Diffusion cancelled");
           else if (done?.status === "completed" && node) {
             dirty = false;
-            notepad.classList.remove("reveal");
-            void notepad.offsetWidth; // restart the animation
-            notepad.classList.add("reveal");
-            notepad.addEventListener("animationend", () => notepad.classList.remove("reveal"), { once: true });
+            denoiseReveal();
             toast(`v${node.version_num} ready`);
           }
         }
