@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent Bridge CLI for interacting with a running MindFusion Studio server."""
+"""Agent Bridge CLI for interacting with a running Diffusion Interface server."""
 
 from __future__ import annotations
 
@@ -16,19 +16,19 @@ from typing import Any, Callable, Dict
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from mindfusion import workspace as ws  # noqa: E402
+from diffusion_interface import workspace as ws  # noqa: E402
 
 UNREACHABLE_LIMIT = 60.0  # seconds a listener tolerates a missing server (e.g. a restart) before giving up
 
 
 def fail(message: str) -> None:
-    print(f"[MindFusion] {message}", file=sys.stderr)
+    print(f"[Diffusion Interface] {message}", file=sys.stderr)
     sys.exit(1)
 
 
 def resolve_url(args: argparse.Namespace) -> str | None:
-    """--url, then --workspace, then $MINDFUSION_URL, then the server registered for the current workspace."""
-    url = args.url or (None if args.workspace else os.environ.get("MINDFUSION_URL"))
+    """--url, then --workspace, then $DIFFUSION_INTERFACE_URL, then the server registered for the current workspace."""
+    url = args.url or (None if args.workspace else os.environ.get("DIFFUSION_INTERFACE_URL"))
     if url:
         return url if ws.probe(url) else None
     server = ws.find_server(ws.resolve_workspace(args.workspace))
@@ -47,7 +47,7 @@ def api_request(base_url: str, path: str, method: str = "GET", payload: Dict[str
         return json.loads(resp.read().decode("utf-8"))
 
 
-AGENT_NAME = os.environ.get("MINDFUSION_AGENT_NAME", "Agent")
+AGENT_NAME = os.environ.get("DIFFUSION_INTERFACE_AGENT_NAME", "Agent")
 
 
 def cmd_status(base_url: str) -> None:
@@ -148,10 +148,10 @@ def cmd_listen(base_url: str, timeout: int, relocate: Callable[[], str | None]) 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="MindFusion Agent Bridge CLI")
-    parser.add_argument("--url", default=None, help="MindFusion server URL (env MINDFUSION_URL; default: the workspace's running server)")
+    parser = argparse.ArgumentParser(description="Diffusion Interface Agent Bridge CLI")
+    parser.add_argument("--url", default=None, help="Diffusion Interface server URL (env DIFFUSION_INTERFACE_URL; default: the workspace's running server)")
     parser.add_argument("--workspace", default=None, help="Workspace folder (default: git root of the current directory)")
-    parser.add_argument("--agent-name", default=None, help="Name shown in the UI for this agent (e.g. 'Claude Code'); env MINDFUSION_AGENT_NAME")
+    parser.add_argument("--agent-name", default=None, help="Name shown in the UI for this agent (e.g. 'Claude Code'); env DIFFUSION_INTERFACE_AGENT_NAME")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="Send agent heartbeat and inspect active canvas node, comments, and pending jobs")
@@ -159,7 +159,7 @@ def main() -> None:
     listen_p = sub.add_parser("listen", help="Long-poll listener: blocks until user clicks Diffuse, then wakes this agent session")
     listen_p.add_argument("--timeout", type=int, default=3600, help="Max wait seconds")
 
-    push_p = sub.add_parser("push", help="Push a polished agent generation into the MindFusion version tree")
+    push_p = sub.add_parser("push", help="Push a polished agent generation into the Diffusion Interface version tree")
     push_p.add_argument("--job-id", help="Optional specific job ID to complete")
     push_p.add_argument("--parent-id", help="Optional parent version node ID to branch from")
     push_p.add_argument("--title", help="Document title for the new version")
@@ -174,9 +174,9 @@ def main() -> None:
         AGENT_NAME = args.agent_name
     url = resolve_url(args)
     if not url:
-        explicit = args.url or (None if args.workspace else os.environ.get("MINDFUSION_URL"))
+        explicit = args.url or (None if args.workspace else os.environ.get("DIFFUSION_INTERFACE_URL"))
         where = f"at {explicit}" if explicit else f"for {ws.resolve_workspace(args.workspace)}"
-        fail(f"No MindFusion server running {where}. Start it with start_server.sh.")
+        fail(f"No Diffusion Interface server running {where}. Start it with start_server.sh.")
     if args.cmd == "status":
         cmd_status(url)
     elif args.cmd == "poll":

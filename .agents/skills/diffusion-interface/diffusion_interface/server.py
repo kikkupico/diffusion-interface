@@ -38,12 +38,12 @@ ACTIVE_JOB_STATUSES = ("pending", "denoising")
 TERMINAL_JOB_STATUSES = ("completed", "error", "cancelled")
 MAX_TERMINAL_JOBS = 8
 LIVE_SESSION_WINDOW = 30.0
-BLANK_TITLES = ("Blank Seed Canvas", "MindFusion Workspace", "Untitled Diffusion")
+BLANK_TITLES = ("Blank Seed Canvas", "Diffusion Interface Workspace", "Untitled Diffusion")
 
 
 DEFAULT_AGENT_NAME = "Agent"
 
-# Headless agent CLIs MindFusion can fall back to when no live agent session is listening.
+# Headless agent CLIs Diffusion Interface can fall back to when no live agent session is listening.
 # Each entry: (display name, binary, argv builder taking (binary, prompt)).
 _KNOWN_AGENT_CLIS = [
     ("Claude Code", "claude", lambda b, p: [b, "-p", p]),
@@ -64,10 +64,10 @@ def _which(binary: str) -> Optional[str]:
 def find_agent_cli() -> Optional[Dict[str, Any]]:
     """Resolve the fallback agent CLI.
 
-    `MINDFUSION_AGENT_CMD` wins (e.g. "claude -p", "codex exec", "my-agent --print"); the prompt is
+    `DIFFUSION_INTERFACE_AGENT_CMD` wins (e.g. "claude -p", "codex exec", "my-agent --print"); the prompt is
     appended as the final argument. Otherwise the first known agent CLI found on PATH is used.
     """
-    custom = os.environ.get("MINDFUSION_AGENT_CMD", "").strip()
+    custom = os.environ.get("DIFFUSION_INTERFACE_AGENT_CMD", "").strip()
     if custom:
         parts = shlex.split(custom)
         return {"name": f"Custom agent ({parts[0]})", "path": custom, "argv": lambda p: parts + [p]}
@@ -138,6 +138,28 @@ def markdown_to_html(md: str) -> str:
     return "\n".join(out)
 
 
+def _extract_plain_text_comments(content: str) -> Tuple[List[Dict[str, Any]], str]:
+    comments: List[Dict[str, Any]] = []
+    kept: List[str] = []
+    last_text = ""
+    for line in content.splitlines():
+        text = line.strip()
+        if text.startswith(_COMMENT_PREFIXES):
+            if text[2:].strip():
+                comments.append({
+                    "id": f"inline-{uuid.uuid4().hex[:6]}",
+                    "quote": last_text[:120],
+                    "comment": text[2:].strip(),
+                    "source": "inline",
+                    "resolved": False,
+                })
+            continue
+        kept.append(line)
+        if text:
+            last_text = text
+    return comments, "\n".join(kept).strip()
+
+
 def extract_inline_comments(content: str) -> Tuple[List[Dict[str, Any]], str]:
     """Pull `// note` / `>> note` lines out of canvas content (HTML or plain text).
 
@@ -147,7 +169,7 @@ def extract_inline_comments(content: str) -> Tuple[List[Dict[str, Any]], str]:
     if not content or not content.strip():
         return [], content or ""
     if not is_html(content):
-        return DiffusionEngine._extract_inline_canvas_comments(content)
+        return _extract_plain_text_comments(content)
 
     tokens = re.split(r"(<[^>]+>)", content)
     comments: List[Dict[str, Any]] = []
@@ -306,28 +328,6 @@ class StateStore:
                 data = self._load_or_init(doc_id=active_folder_name, doc_dir=cand_dir)
                 return active_folder_name, cand_dir, data
 
-        # If legacy .mindfusion/state.json exists, migrate it into its own folder inside diffusions/
-        if self.state_path.exists() and self.state_path.name == "state.json":
-            try:
-                raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-                if "nodes" in raw and "root_id" in raw:
-                    active_node = raw["nodes"].get(raw.get("active_node_id"), {})
-                    title = active_node.get("title") or raw.get("project_title") or "diffusion"
-                    ts = time.strftime("%Y%m%d-%H%M%S")
-                    doc_id = f"{ts}-{self._slugify(title)}-{uuid.uuid4().hex[:4]}"
-                    doc_dir = self.documents_dir / doc_id
-                    doc_dir.mkdir(parents=True, exist_ok=True)
-                    raw["doc_id"] = doc_id
-                    raw["folder_path"] = str(doc_dir)
-                    self.state_path = doc_dir / "tree.json"
-                    self.doc_id = doc_id
-                    self.doc_dir = doc_dir
-                    self._save_unlocked(raw)
-                    self._write_index(doc_id)
-                    return doc_id, doc_dir, raw
-            except Exception:
-                pass
-
         # Otherwise create a fresh document folder
         return self._create_new_doc_unlocked()
 
@@ -374,7 +374,7 @@ class StateStore:
                     })
                     return raw
             except Exception as e:
-                print(f"[MindFusion] Warning: Could not load state file, initializing fresh: {e}", file=sys.stderr)
+                print(f"[Diffusion Interface] Warning: Could not load state file, initializing fresh: {e}", file=sys.stderr)
 
         return self._init_blank_tree(
             doc_id=doc_id or getattr(self, "doc_id", "default"),
@@ -393,15 +393,7 @@ class StateStore:
             "seed_outline": "",
             "content": "",
             "comments": [],
-            "params": {
-                "strength": 0.75,
-                "guidance_scale": 7.5,
-                "steps": 3,
-                "style_preset": "Polished & Structured",
-                "negative_prompt": "",
-                "seed": 42,
-                "provider": "auto",
-            },
+            "params": {"provider": "auto"},
             "diffusion_steps": [],
             "diff_summary": "Initial blank editable canvas",
             "source_mode": "init",
@@ -544,7 +536,7 @@ class StateStore:
             "agent_cli": {
                 "name": cli["name"] if cli else "Agent CLI",
                 "available": bool(cli),
-                "detail": cli["path"] if cli else "No agent CLI found (set MINDFUSION_AGENT_CMD)",
+                "detail": cli["path"] if cli else "No agent CLI found (set DIFFUSION_INTERFACE_AGENT_CMD)",
             },
             "gemini_api": {
                 "name": "Gemini API",
@@ -730,7 +722,6 @@ class StateStore:
 
             job_id = f"job-{uuid.uuid4().hex[:8]}"
             params = req.get("params") or parent.get("params") or {}
-            total_steps = max(1, min(int(params.get("steps", 3)), 6))
             job = {
                 "id": job_id,
                 "parent_id": parent_id,
@@ -738,8 +729,8 @@ class StateStore:
                 "created_at": time.time(),
                 "updated_at": time.time(),
                 "current_step": 0,
-                "total_steps": total_steps,
-                "stage_label": "Initializing latent text space...",
+                "total_steps": 1,
+                "stage_label": "Queued…",
                 "intermediate_content": "",
                 "steps_log": [],
                 "seed_outline": seed_outline,
@@ -833,14 +824,14 @@ class StateStore:
             node_id = f"v{vnum}-{uuid.uuid4().hex[:6]}"
 
             active_comments = [c for c in job.get("comments", []) if not c.get("resolved")]
-            style = job.get("params", {}).get("style_preset", "Polished")
             if not label:
                 if active_comments:
-                    label = f"v{vnum} · Comment Guided ({len(active_comments)})"
-                elif job.get("working_content") and parent.get("content"):
-                    label = f"v{vnum} · Img2Img Polish ({style.split()[0]})"
+                    n = len(active_comments)
+                    label = f"v{vnum} · {n} comment{'s' if n != 1 else ''}"
+                elif parent.get("content"):
+                    label = f"v{vnum} · Refined"
                 else:
-                    label = f"v{vnum} · Seed Generation ({style.split()[0]})"
+                    label = f"v{vnum} · From notes"
 
             if not title:
                 first_heading = ""
@@ -857,14 +848,11 @@ class StateStore:
 
             if not diff_summary:
                 reasons = []
-                if job.get("seed_outline") and not job.get("working_content"):
-                    reasons.append("Expanded from seed outline")
-                elif job.get("working_content"):
-                    reasons.append(f"Refined content (denoising strength {job.get('params', {}).get('strength', 0.75)})")
+                reasons.append("Refined the page" if parent.get("content") else "Expanded the notes")
                 if active_comments:
-                    reasons.append(f"Addressed {len(active_comments)} inline comment(s)")
+                    reasons.append(f"addressed {len(active_comments)} comment(s)")
                 if job.get("instruction"):
-                    reasons.append(f"Prompt guidance: '{job['instruction'][:45]}'")
+                    reasons.append(f"instruction: '{job['instruction'][:45]}'")
                 diff_summary = " · ".join(reasons) or f"Generated via {provider_used}"
 
             # Carry forward comments marked as resolved after addressing them
@@ -959,7 +947,7 @@ class StateStore:
 
 
 class DiffusionEngine:
-    """Executes multi-step LLM diffusion / iterative denoising across available backends."""
+    """Runs a diffusion pass on a headless backend when no live agent session picks the job up."""
 
     def __init__(self, store: StateStore):
         self.store = store
@@ -975,7 +963,6 @@ class DiffusionEngine:
 
         params = job.get("params") or {}
         provider_pref = params.get("provider", "auto")
-        total_steps = max(1, min(int(params.get("steps", 3)), 6))
 
         # Check if the current active agent session is connected (via live_session long-poll listener or manual_bridge)
         live_session_active = self.store.agent_summary()["live_session"]
@@ -1010,279 +997,36 @@ class DiffusionEngine:
             # Live session went quiet: fall back to the agent CLI / API backends.
 
         try:
-            self._execute_diffusion_pipeline(job_id, job, total_steps, provider_pref)
+            self._execute_diffusion_pipeline(job_id, job, provider_pref)
         except Exception as e:
             self.store.fail_job(job_id, str(e))
 
-    def _execute_diffusion_pipeline(
-        self, job_id: str, job: Dict[str, Any], total_steps: int, provider_pref: str
-    ) -> None:
-        seed_outline = (job.get("seed_outline") or "").strip()
-        working_content = (job.get("working_content") or "").strip()
+    def _execute_diffusion_pipeline(self, job_id: str, job: Dict[str, Any], provider_pref: str) -> None:
+        """One pass: build the prompt, call the first available backend, store the result as a version."""
         comments = [c for c in job.get("comments", []) if not c.get("resolved")]
-        instruction = (job.get("instruction") or "").strip()
-        selected_region = (job.get("selected_region") or "").strip()
-        params = job.get("params") or {}
-
-        strength = float(params.get("strength", 0.75))
-        guidance = float(params.get("guidance_scale", 7.5))
-        style_preset = params.get("style_preset", "Polished & Structured")
-        negative_prompt = (params.get("negative_prompt") or "").strip()
-
-        # Parse inline comments directly from canvas content as well (e.g., // comment, [comment: ...], <!-- ... -->, >> ...)
-        extracted_comments, cleaned_working = self._extract_inline_canvas_comments(working_content)
-        all_comments = list(comments) + extracted_comments
-        effective_working = cleaned_working if extracted_comments else working_content
-
-        # Step 1: Coarse Latent Structural Denoising
-        stage1_text = self._build_stage1_scaffold(seed_outline, effective_working, all_comments, instruction, style_preset)
         self.store.update_job_step(
             job_id,
             step=1,
-            stage_label=f"Step 1/{total_steps} · Diffusing structure...",
-            intermediate_content=stage1_text,
+            stage_label="Diffusing…",
+            intermediate_content=job.get("working_content") or job.get("seed_outline") or "",
             status="denoising",
         )
-        time.sleep(0.25)
+        final_text, provider_used = self._invoke_llm(build_prompt(job, comments), provider_pref, job, comments)
 
-        if total_steps >= 3:
-            stage2_text = self._build_stage2_draft(
-                seed_outline, effective_working, all_comments, instruction, style_preset, stage1_text
-            )
-            self.store.update_job_step(
-                job_id,
-                step=2,
-                stage_label=f"Step 2/{total_steps} · Resolving comments & refining...",
-                intermediate_content=stage2_text,
-                status="denoising",
-            )
-            time.sleep(0.25)
-
-        # Final Step: High-resolution LLM Polish
-        self.store.update_job_step(
-            job_id,
-            step=max(1, total_steps - 1),
-            stage_label=f"Step {total_steps}/{total_steps} · Final polish...",
-            intermediate_content=effective_working or stage1_text,
-            status="denoising",
-        )
-
-        prompt = self._build_llm_prompt(
-            seed_outline=seed_outline,
-            working_content=effective_working,
-            comments=all_comments,
-            instruction=instruction,
-            selected_region=selected_region,
-            strength=strength,
-            guidance=guidance,
-            style_preset=style_preset,
-            negative_prompt=negative_prompt,
-            total_steps=total_steps,
-        )
-
-        final_text, provider_used = self._invoke_llm(
-            prompt=prompt,
-            provider_pref=provider_pref,
-            seed_outline=seed_outline,
-            working_content=effective_working,
-            comments=all_comments,
-            instruction=instruction,
-            style_preset=style_preset,
-            strength=strength,
-            negative_prompt=negative_prompt,
-        )
-
-        # Check if an external agent completed it (or the user cancelled) while we were generating
-        curr = self.store.get_job(job_id)
-        if curr.get("status") in TERMINAL_JOB_STATUSES:
+        # A live agent may have completed it, or the user cancelled, while the backend was running.
+        if self.store.get_job(job_id).get("status") in TERMINAL_JOB_STATUSES:
             return
-
-        self.store.complete_job(
-            job_id=job_id,
-            final_content=final_text,
-            provider_used=provider_used,
-        )
-
-    @staticmethod
-    def _extract_inline_canvas_comments(text: str) -> tuple[List[Dict[str, Any]], str]:
-        """Extracts inline comments typed directly in the notepad (e.g. // note, [comment: note], >> note)."""
-        if not text:
-            return [], ""
-        extracted: List[Dict[str, Any]] = []
-        cleaned_lines: List[str] = []
-        prev_content_line = ""
-
-        for line in text.splitlines():
-            stripped = line.strip()
-            # Full-line comment syntax: // ..., >> ...
-            if stripped.startswith("//") or stripped.startswith(">>"):
-                note = stripped[2:].strip()
-                if note:
-                    extracted.append({
-                        "id": f"inline-{len(extracted)+1}",
-                        "quote": prev_content_line[:120],
-                        "comment": note,
-                        "resolved": False,
-                    })
-                continue
-
-            # Inline bracket or HTML comments: [comment: ...] or <!-- ... -->
-            work_line = line
-            for match in re.finditer(r"\[(?:comment|note|edit):\s*([^\]]+)\]|<!--\s*(.+?)\s*-->", line, flags=re.IGNORECASE):
-                note = (match.group(1) or match.group(2) or "").strip()
-                quote_ctx = re.sub(r"\[(?:comment|note|edit):\s*[^\]]+\]|<!--\s*.+?\s*-->", "", line, flags=re.IGNORECASE).strip()
-                if note:
-                    extracted.append({
-                        "id": f"inline-{len(extracted)+1}",
-                        "quote": (quote_ctx or prev_content_line)[:120],
-                        "comment": note,
-                        "resolved": False,
-                    })
-                work_line = work_line.replace(match.group(0), "").rstrip()
-
-            cleaned_lines.append(work_line)
-            if work_line.strip():
-                prev_content_line = work_line.strip()
-
-        return extracted, "\n".join(cleaned_lines).strip()
-
-    def _build_stage1_scaffold(
-        self,
-        seed_outline: str,
-        working_content: str,
-        comments: List[Dict[str, Any]],
-        instruction: str,
-        style_preset: str,
-    ) -> str:
-        base = working_content or seed_outline or "Blank Seed Canvas"
-        lines = [ln.strip() for ln in base.splitlines() if ln.strip()]
-        preview_lines = [f"<!-- [LATENT DENOISING PASS 1 · Style: {style_preset}] -->"]
-        if not lines:
-            preview_lines.append("# Conceptual Structure")
-            preview_lines.append("- Initializing primary thesis and key structural pillars...")
-        else:
-            for ln in lines[:12]:
-                if ln.startswith("#"):
-                    preview_lines.append(ln)
-                elif ln.startswith(("-", "*", "1.")):
-                    preview_lines.append(f"{ln}  ⟶  [Expanding latent node...]")
-                else:
-                    preview_lines.append(ln)
-        if comments:
-            preview_lines.append("\n---")
-            preview_lines.append(f"**Conditioning Vectors ({len(comments)} active comments):**")
-            for c in comments:
-                q = f' on "{c.get("quote")}"' if c.get("quote") else ""
-                preview_lines.append(f"- [ Conditioning{q} ]: {c.get('comment')}")
-        if instruction:
-            preview_lines.append(f"\n**Global Prompt Guidance:** {instruction}")
-        return "\n".join(preview_lines)
-
-    def _build_stage2_draft(
-        self,
-        seed_outline: str,
-        working_content: str,
-        comments: List[Dict[str, Any]],
-        instruction: str,
-        style_preset: str,
-        stage1_text: str,
-    ) -> str:
-        lines = [f"<!-- [LATENT DENOISING PASS 2 · Integrating Comments & Harmonizing Tone] -->"]
-        if working_content:
-            lines.append(working_content)
-        elif seed_outline:
-            lines.append(stage1_text)
-        if comments:
-            lines.append("\n> **Inpainting / Attention Zones Active:**")
-            for idx, c in enumerate(comments, 1):
-                quote = c.get("quote") or "Document level"
-                lines.append(f"> {idx}. Target `{quote}` → Applying transformation: *{c.get('comment')}*")
-        return "\n\n".join(lines)
-
-    def _build_llm_prompt(
-        self,
-        seed_outline: str,
-        working_content: str,
-        comments: List[Dict[str, Any]],
-        instruction: str,
-        selected_region: str,
-        strength: float,
-        guidance: float,
-        style_preset: str,
-        negative_prompt: str,
-        total_steps: int,
-    ) -> str:
-        strength_desc = (
-            "LOW (0.1-0.35): Preserve 80%+ of existing wording; perform subtle micro-polishing and apply explicit comments only."
-            if strength < 0.36
-            else "MEDIUM (0.36-0.75): Balanced img2img refinement. Keep the core structure and key facts, elevate prose quality, and seamlessly weave in all comments."
-            if strength <= 0.75
-            else "HIGH (0.76-1.0): Deep creative expansion and re-synthesis. Transform rough seeds/outlines into a comprehensive, richly articulated, publication-grade document."
-        )
-
-        comment_block = "None"
-        if comments:
-            c_lines = []
-            for idx, c in enumerate(comments, 1):
-                anchor = f'Anchored to text "{c["quote"]}"' if c.get("quote") else "General document comment"
-                c_lines.append(f"{idx}. [{anchor}] -> User Directive: {c['comment']}")
-            comment_block = "\n".join(c_lines)
-
-        return f"""You are MindFusion, an iterative diffusion-style LLM document generator.
-Your task is to synthesize or refine the document into a rich, semantic HTML fragment based on the seed/outline, current canvas content, inline comments, and diffusion hyperparameters.
-
-=== DIFFUSION HYPERPARAMETERS ===
-- Style Preset: {style_preset}
-- Denoising Strength: {strength:.2f} ({strength_desc})
-- Guidance Scale (CFG): {guidance:.1f} (Strictly obey inline comments and global prompt directives)
-- Denoising Steps: {total_steps}
-- Negative Prompt (Avoid these elements/tones): {negative_prompt or "None"}
-
-=== SEED / OUTLINE CONTENT ===
-{seed_outline or "(No separate seed outline provided)"}
-
-=== CURRENT CANVAS CONTENT (Working Draft) ===
-{working_content or "(Blank canvas - generate fresh from seed/outline and instructions)"}
-
-=== INLINE COMMENTS & INPAINTING DIRECTIVES (MUST ADDRESS ALL) ===
-{comment_block}
-
-=== SELECTED REGION FOCUS ===
-{selected_region or "(Full document generation/refinement)"}
-
-=== GLOBAL PROMPT INSTRUCTION ===
-{instruction or "Transform the seed/draft and comments into a cohesive, compelling, well-structured semantic HTML document."}
-
-=== OUTPUT RULES ===
-1. Output ONLY a clean, semantic HTML fragment suitable for direct rendering inside a contenteditable article canvas.
-2. You decide the best HTML tags for the content structure and clarity—such as <h1>, <h2>, <h3>, <p>, <ul>, <ol>, <li>, <blockquote>, <pre><code>, <table>, <thead>, <tbody>, <tr>, <th>, <td>, <details><summary>, <mark>, <strong>, <em>, <hr>, or <aside>.
-3. Do NOT include <html>, <head>, or <body> wrapper tags, and do NOT wrap the output in ```html code fences or add conversational filler.
-4. Directly integrate every inline comment's requested change into the appropriate section of the document.
-"""
+        self.store.complete_job(job_id=job_id, final_content=final_text, provider_used=provider_used)
 
     def _invoke_llm(
-        self,
-        prompt: str,
-        provider_pref: str,
-        seed_outline: str,
-        working_content: str,
-        comments: List[Dict[str, Any]],
-        instruction: str,
-        style_preset: str,
-        strength: float,
-        negative_prompt: str,
-    ) -> tuple[str, str]:
-        order = []
-        if provider_pref == "gemini":
-            order = ["gemini", "openai", "agent_cli"]
-        elif provider_pref == "openai":
-            order = ["openai", "gemini", "agent_cli"]
-        elif provider_pref in ("agent_cli", "agy"):
-            order = ["agent_cli", "gemini", "openai"]
-        elif provider_pref == "local_synth":
-            order = ["local_synth"]
-        else:
-            order = ["agent_cli", "openai", "gemini"]
+        self, prompt: str, provider_pref: str, job: Dict[str, Any], comments: List[Dict[str, Any]]
+    ) -> Tuple[str, str]:
+        order = {
+            "gemini": ["gemini", "openai", "agent_cli"],
+            "openai": ["openai", "gemini", "agent_cli"],
+            "agent_cli": ["agent_cli", "gemini", "openai"],
+            "local_synth": ["local_synth"],
+        }.get(provider_pref, ["agent_cli", "openai", "gemini"])
 
         errors = []
         for backend in order:
@@ -1302,84 +1046,54 @@ Your task is to synthesize or refine the document into a rich, semantic HTML fra
                         if res:
                             return res, cli["name"]
                 elif backend == "local_synth":
-                    res = self._local_diffusion_synthesizer(
-                        seed_outline=html_to_lines(seed_outline),
-                        working_content=html_to_lines(working_content),
-                        comments=comments,
-                        instruction=instruction,
-                        style_preset=style_preset,
-                        strength=strength,
-                        negative_prompt=negative_prompt,
-                    )
-                    return markdown_to_html(res), "MindFusion Local Synthesizer"
+                    return offline_stub(job, comments), "Offline stub (no LLM)"
             except Exception as e:
-                print(f"[MindFusion] Backend {backend} failed, trying next: {e}", file=sys.stderr)
+                print(f"[Diffusion Interface] Backend {backend} failed, trying next: {e}", file=sys.stderr)
                 errors.append(f"{backend}: {e}")
-                continue
 
         if not errors:
             raise RuntimeError(
                 "No LLM backend available. Start the agent listener (agent_bridge.py listen), "
-                "install an agent CLI (claude, codex, gemini, agy) or set MINDFUSION_AGENT_CMD, "
+                "install an agent CLI (claude, codex, gemini, agy) or set DIFFUSION_INTERFACE_AGENT_CMD, "
                 "or set GEMINI_API_KEY / OPENAI_API_KEY."
             )
         raise RuntimeError(f"All LLM backends failed ({'; '.join(errors)}). Ensure the server runs with network/unsandboxed access.")
 
     def _call_gemini(self, prompt: str) -> Optional[str]:
         api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-        if not api_key or api_key.startswith("AQ."):
-            # OAuth token or invalid key for public generativelanguage REST endpoint; try anyway with short timeout
-            pass
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.7},
-        }
+        model = os.environ.get("DIFFUSION_INTERFACE_GEMINI_MODEL", "gemini-2.5-flash")
         req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            data=json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=90) as resp:
+        with urllib.request.urlopen(req, timeout=120) as resp:
             body = json.loads(resp.read().decode("utf-8"))
-            candidates = body.get("candidates", [])
-            if candidates:
-                parts = candidates[0].get("content", {}).get("parts", [])
-                text = "".join(p.get("text", "") for p in parts).strip()
-                if text:
-                    return self._strip_outer_fences(text)
+        candidates = body.get("candidates", [])
+        if candidates:
+            parts = candidates[0].get("content", {}).get("parts", [])
+            text = "".join(p.get("text", "") for p in parts).strip()
+            if text:
+                return self._strip_outer_fences(text)
         return None
 
     def _call_openai(self, prompt: str) -> Optional[str]:
         api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-        if not api_key:
-            return None
-        url = "https://api.openai.com/v1/chat/completions"
-        payload = {
-            "model": "gpt-4o-mini",
-            "messages": [
-                {"role": "system", "content": "You are MindFusion, an expert iterative text-diffusion engine."},
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.7,
-        }
+        model = os.environ.get("DIFFUSION_INTERFACE_OPENAI_MODEL", "gpt-4o-mini")
         req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-            },
+            "https://api.openai.com/v1/chat/completions",
+            data=json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}]}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=90) as resp:
+        with urllib.request.urlopen(req, timeout=120) as resp:
             body = json.loads(resp.read().decode("utf-8"))
-            choices = body.get("choices", [])
-            if choices:
-                text = choices[0].get("message", {}).get("content", "").strip()
-                if text:
-                    return self._strip_outer_fences(text)
+        choices = body.get("choices", [])
+        if choices:
+            text = (choices[0].get("message", {}).get("content") or "").strip()
+            if text:
+                return self._strip_outer_fences(text)
         return None
 
     def _call_agent_cli(self, cli: Dict[str, Any], prompt: str) -> Optional[str]:
@@ -1407,227 +1121,50 @@ Your task is to synthesize or refine the document into a rich, semantic HTML fra
                 break
         return t
 
-    def _local_diffusion_synthesizer(
-        self,
-        seed_outline: str,
-        working_content: str,
-        comments: List[Dict[str, Any]],
-        instruction: str,
-        style_preset: str,
-        strength: float,
-        negative_prompt: str,
-    ) -> str:
-        """Deterministic rich Markdown synthesizer so MindFusion works offline/sandboxed too."""
-        source = working_content.strip() or seed_outline.strip()
 
-        style_flavour = {
-            "Polished & Structured": (
-                "Clear, authoritative, and logically organized with executive precision.",
-                "Executive Summary",
-            ),
-            "Technical Spec & Architecture": (
-                "Rigorous systems design breakdown with concrete operational invariants and data flows.",
-                "System Overview & Architecture",
-            ),
-            "Narrative & Essay": (
-                "Engaging, vivid, and fluidly paced prose that connects core themes with narrative momentum.",
-                "Prologue & Core Thesis",
-            ),
-            "Concise & Punchy": (
-                "High-signal, zero-fluff distillation focused on immediate actionability.",
-                "Key Takeaways",
-            ),
-            "Creative & Speculative": (
-                "Imaginative, evocative exploration pushing conceptual boundaries and rich sensory detail.",
-                "Vision & Exploration",
-            ),
-        }.get(style_preset, ("Cohesive, structured, and thoughtfully articulated.", "Overview"))
-
-        # If existing working content is already well-formed and strength < 0.85, perform targeted inpainting + polish
-        if working_content.strip() and self._looks_like_polished_doc(working_content):
-            result = working_content.strip()
-            result = self._apply_comments_in_place(result, comments, style_preset, strength)
-            if instruction:
-                result = self._apply_global_instruction(result, instruction, style_preset, strength)
-            if negative_prompt:
-                result = self._filter_negative_terms(result, negative_prompt)
-            return result
-
-        # Otherwise expand from seed / outline notes into a rich polished document
-        raw_lines = [ln.strip() for ln in source.splitlines() if ln.strip()] if source else []
-        title = "Untitled Synthesis"
-        bullets: List[str] = []
-        paragraphs: List[str] = []
-
-        for ln in raw_lines:
-            if ln.startswith("#"):
-                if title == "Untitled Synthesis":
-                    title = ln.lstrip("#").strip()
-                else:
-                    bullets.append(ln.lstrip("#").strip())
-            elif re.match(r"^[-*•]|\d+\.", ln):
-                cleaned = re.sub(r"^([-*•]|\d+\.)\s*", "", ln).strip()
-                if cleaned:
-                    bullets.append(cleaned)
-            else:
-                if title == "Untitled Synthesis" and len(ln) < 75 and not paragraphs:
-                    title = ln
-                else:
-                    paragraphs.append(ln)
-
-        if title == "Untitled Synthesis" and instruction:
-            title = instruction[:60].strip().capitalize()
-        elif title == "Untitled Synthesis" and bullets:
-            title = bullets[0][:55].strip().capitalize()
-
-        out: List[str] = [f"# {title}", ""]
-
-        # Opening synthesis
-        if paragraphs:
-            intro = " ".join(paragraphs[:2])
-            if strength >= 0.5:
-                out.append(
-                    f"{intro} This synthesis expands the foundational seed into a cohesive framework—"
-                    f"balancing clarity, structural depth, and actionable execution."
-                )
-            else:
-                out.append(intro)
-        else:
-            out.append(
-                f"## {style_flavour[1]}\n\n"
-                f"This document synthesizes the core seed concepts for **{title}**. "
-                f"{style_flavour[0]}"
-            )
-        out.append("")
-
-        # Expand bullet points into rich sections
-        if bullets:
-            for idx, b in enumerate(bullets, 1):
-                heading = b.split(":")[0].strip() if ":" in b else b[:52].strip()
-                detail = b.split(":", 1)[1].strip() if ":" in b else b
-                out.append(f"## {idx}. {heading.capitalize()}")
-                out.append("")
-                if strength >= 0.65:
-                    out.append(
-                        f"**{detail.capitalize().rstrip('.')}** forms a critical pillar of this initiative. "
-                        f"By formalizing clear interfaces, iterative feedback loops, and measurable outcomes around "
-                        f"*{heading.lower()}*, teams can iterate rapidly while preserving high quality and coherence."
-                    )
-                    out.append("")
-                    out.append(
-                        f"- **Primary Objective**: Translate *{detail.lower().rstrip('.')}* into a repeatable, observable workflow.\n"
-                        f"- **Key Mechanism**: Combine structured checkpoints with low-friction refinement cycles.\n"
-                        f"- **Expected Impact**: Higher signal-to-noise ratio and traceable evolution across iterations."
-                    )
-                else:
-                    out.append(f"{detail.capitalize().rstrip('.')}. Developed with focus on clarity and direct execution.")
-                out.append("")
-
-        if len(paragraphs) > 2:
-            out.append("## Deep Dive & Context")
-            out.append("")
-            for p in paragraphs[2:]:
-                out.append(p)
-                out.append("")
-
-        doc = "\n".join(out).strip()
-
-        # Apply inline comments and global instruction
-        if comments:
-            doc = self._apply_comments_in_place(doc, comments, style_preset, strength)
-        if instruction:
-            doc = self._apply_global_instruction(doc, instruction, style_preset, strength)
-        if negative_prompt:
-            doc = self._filter_negative_terms(doc, negative_prompt)
-
-        return doc.strip()
-
-    @staticmethod
-    def _looks_like_polished_doc(text: str) -> bool:
-        lines = [ln for ln in text.splitlines() if ln.strip()]
-        has_heading = any(ln.strip().startswith("#") for ln in lines)
-        has_prose = any(len(ln.strip()) > 95 and not ln.strip().startswith(("-", "*")) for ln in lines)
-        return has_heading and has_prose and len(lines) >= 4
-
-    def _apply_comments_in_place(
-        self, doc: str, comments: List[Dict[str, Any]], style_preset: str, strength: float
-    ) -> str:
-        updated = doc
-        unanchored_notes: List[str] = []
-
-        for c in comments:
-            quote = (c.get("quote") or "").strip()
-            directive = (c.get("comment") or "").strip()
-            if not directive:
-                continue
-
-            if quote and quote in updated:
-                replacement = self._synthesize_inpainted_span(quote, directive, style_preset, strength)
-                updated = updated.replace(quote, replacement, 1)
-            else:
-                unanchored_notes.append(self._synthesize_comment_section(quote, directive, style_preset))
-
-        if unanchored_notes:
-            updated = updated.rstrip() + "\n\n## Refinements & Addressed Feedback\n\n" + "\n\n".join(unanchored_notes)
-        return updated
-
-    @staticmethod
-    def _synthesize_inpainted_span(quote: str, directive: str, style_preset: str, strength: float) -> str:
-        d_lower = directive.lower()
-        if any(k in d_lower for k in ("remove", "delete", "drop", "cut")):
-            return ""
-        if any(k in d_lower for k in ("shorter", "concise", "tighten", "brief")):
-            words = quote.split()
-            short = " ".join(words[: max(4, len(words) // 2)]).rstrip(".,;:") + "."
-            return short
-        if any(k in d_lower for k in ("example", "concret", "illustrat", "metric")):
-            return (
-                f"{quote} (for example, demonstrating measurable improvements through concrete benchmarks "
-                f"and real-world validation: *{directive}*)"
-            )
-        if any(k in d_lower for k in ("expand", "elaborate", "detail", "more", "deeper")):
-            return (
-                f"{quote} — specifically, {directive.rstrip('.')}. This dimension strengthens the surrounding "
-                f"architecture by addressing edge cases and clarifying operational trade-offs."
-            )
-        # Direct replacement or enhancement guided by comment
-        return f"{quote} — refined to incorporate: **{directive.rstrip('.')}**"
-
-    @staticmethod
-    def _synthesize_comment_section(quote: str, directive: str, style_preset: str) -> str:
-        if quote:
-            return (
-                f"### Regarding *{quote[:50]}*\n"
-                f"{directive.capitalize().rstrip('.')}. This adjustment has been integrated into the core narrative "
-                f"to align with the **{style_preset}** preset."
-            )
-        return (
-            f"- **Integrated Directive**: {directive.capitalize().rstrip('.')}. "
-            f"Synthesized across the document structure for cohesive flow."
+def build_prompt(job: Dict[str, Any], comments: List[Dict[str, Any]]) -> str:
+    """The prompt for headless backends. A live agent gets the same fields as JSON and follows SKILL.md."""
+    if comments:
+        notes = "\n".join(
+            f"{i}. {c['comment']}" + (f'  (about: "{c["quote"]}")' if c.get("quote") else "")
+            for i, c in enumerate(comments, 1)
         )
+    else:
+        notes = "(none: improve the page as a whole)"
+    page = job.get("working_content") or job.get("seed_outline") or "(empty)"
+    return f"""You are refining a document in passes. The user writes rough notes and steers with comments.
+Each pass you return the complete next version of the page.
 
-    @staticmethod
-    def _apply_global_instruction(doc: str, instruction: str, style_preset: str, strength: float) -> str:
-        inst = instruction.strip()
-        if not inst:
-            return doc
-        return (
-            f"{doc.rstrip()}\n\n"
-            f"## Synthesis & Direction: {inst[:58].capitalize()}\n\n"
-            f"In alignment with the directive (*\"{inst}\"*), this iteration emphasizes **{style_preset.lower()}** "
-            f"execution at a denoising strength of `{strength:.2f}`, ensuring both conceptual fidelity to the seed "
-            f"and polished structural presentation."
+=== CURRENT PAGE (HTML; may be rough notes or an earlier version) ===
+{page}
+
+=== COMMENTS TO ADDRESS (every one of them) ===
+{notes}
+
+=== RULES ===
+- Keep what the user wrote by hand unless a comment asks to change it; build on it rather than starting over.
+- Turn rough notes and outlines into finished, well-structured writing.
+- Output only a semantic HTML fragment: <h1>-<h3>, <p>, <ul>/<ol>, <blockquote>, <table>, <pre><code>,
+  <details>, <mark>, <strong>, <em>, <img src="https://..." alt="...">.
+- No <html>/<head>/<body>, no scripts or inline styles, no code fences, no commentary before or after.
+"""
+
+
+def offline_stub(job: Dict[str, Any], comments: List[Dict[str, Any]]) -> str:
+    """No-LLM backend for tests and offline demos: echoes the page and lists the comments it would address."""
+    page = (job.get("working_content") or "").strip()
+    if not page:
+        page = markdown_to_html(job.get("seed_outline") or "") if not is_html(job.get("seed_outline") or "") \
+            else job.get("seed_outline", "")
+    if comments:
+        items = "".join(
+            f"<li>{html_lib.escape(c.get('comment', ''))}"
+            + (f" <em>(on “{html_lib.escape(c['quote'])}”)</em>" if c.get("quote") else "")
+            + "</li>"
+            for c in comments
         )
-
-    @staticmethod
-    def _filter_negative_terms(doc: str, negative_prompt: str) -> str:
-        terms = [t.strip() for t in re.split(r"[,;]", negative_prompt) if len(t.strip()) >= 3]
-        result = doc
-        for term in terms:
-            pattern = re.compile(r"\b" + re.escape(term) + r"\b", flags=re.IGNORECASE)
-            result = pattern.sub("", result)
-        result = re.sub(r"  +", " ", result)
-        return result
+        page += f"\n<h2>Requested changes</h2>\n<ul>{items}</ul>"
+    return page.strip()
 
 
 def _trusted_host(host: str) -> bool:
@@ -1646,14 +1183,14 @@ def _trusted_host(host: str) -> bool:
         return False
 
 
-class MindFusionHTTPHandler(BaseHTTPRequestHandler):
+class DiffusionInterfaceHandler(BaseHTTPRequestHandler):
     store: StateStore
     engine: DiffusionEngine
 
     def log_message(self, fmt: str, *args: Any) -> None:
         # Quiet standard polling logs unless error
         if self.command != "GET" or "/api/state" not in self.path:
-            sys.stderr.write(f"[MindFusion HTTP] {self.address_string()} - {fmt % args}\n")
+            sys.stderr.write(f"[Diffusion Interface HTTP] {self.address_string()} - {fmt % args}\n")
 
     def _send_json(self, payload: Any, status: int = 200) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -1902,19 +1439,7 @@ class MindFusionHTTPHandler(BaseHTTPRequestHandler):
 
 
 def _documents_dir(base_dir: Path) -> Path:
-    if base_dir.name != workspace_lib.STATE_DIR:
-        return base_dir / "diffusions"
-    current = base_dir / "diffusions"
-    # Older versions kept documents in <workspace>/diffusions. Keep using that folder where it exists
-    # rather than moving the user's files. The index check avoids adopting an unrelated folder.
-    legacy = base_dir.parent / "diffusions"
-    if not (current / "index.json").exists():
-        try:
-            if "active_doc_id" in json.loads((legacy / "index.json").read_text(encoding="utf-8")):
-                return legacy
-        except (OSError, ValueError, TypeError):
-            pass
-    return current
+    return base_dir / "diffusions"
 
 
 def create_server(
@@ -1926,7 +1451,7 @@ def create_server(
     if state_path is None:
         state_path = (workspace or Path.cwd()) / workspace_lib.STATE_DIR / "state.json"
 
-    class BoundHandler(MindFusionHTTPHandler):
+    class BoundHandler(DiffusionInterfaceHandler):
         pass
 
     ThreadingHTTPServer.daemon_threads = True  # long-poll threads must not block shutdown
@@ -1946,7 +1471,7 @@ def _create_on_free_port(host: str, preferred: Optional[int], **kwargs: Any) -> 
         except OSError as e:
             if e.errno != errno.EADDRINUSE:
                 raise
-    raise SystemExit(f"[MindFusion] No free port between {candidates[0]} and {candidates[-1]}")
+    raise SystemExit(f"[Diffusion Interface] No free port between {candidates[0]} and {candidates[-1]}")
 
 
 def _lock_workspace(workspace: Path) -> Any:
@@ -1956,21 +1481,21 @@ def _lock_workspace(workspace: Path) -> Any:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise SystemExit(f"[MindFusion] A server is already running for {workspace}")
+            raise SystemExit(f"[Diffusion Interface] A server is already running for {workspace}")
     return handle
 
 
 def main(argv: Optional[List[str]] = None) -> None:
     import argparse
 
-    parser = argparse.ArgumentParser(description="MindFusion: LLM Diffusion & Version Tree Studio")
+    parser = argparse.ArgumentParser(description="Diffusion Interface: refine a page with an LLM agent in passes")
     parser.add_argument("--workspace", help="Folder to work in (default: git root of the current directory)")
     parser.add_argument("--host", default=None, help="Host address to bind (default: 127.0.0.1)")
     parser.add_argument("--lan", action="store_true", help="Bind to 0.0.0.0 so other devices can connect (no auth)")
     parser.add_argument("--port", type=int, help=f"Require this port (default: last used, else first free from {DEFAULT_PORT})")
-    parser.add_argument("--state-file", help="Path to the state JSON file (default: <workspace>/.mindfusion/state.json)")
-    parser.add_argument("--git-exclude", action="store_true", help="Add .mindfusion/ to the repo's .git/info/exclude")
-    parser.add_argument("--open-browser", action="store_true", help="Automatically open the MindFusion UI in a browser")
+    parser.add_argument("--state-file", help="Path to the state JSON file (default: <workspace>/.diffusion-interface/state.json)")
+    parser.add_argument("--git-exclude", action="store_true", help="Add .diffusion-interface/ to the repo's .git/info/exclude")
+    parser.add_argument("--open-browser", action="store_true", help="Automatically open the Diffusion Interface UI in a browser")
     parser.add_argument("--agent-connected", action="store_true", help="Mark the active agent as connected on startup")
     args = parser.parse_args(argv)
 
@@ -1984,7 +1509,7 @@ def main(argv: Optional[List[str]] = None) -> None:
 
     if args.port is not None:
         if args.port and workspace_lib.port_in_use(args.port):
-            raise SystemExit(f"[MindFusion] Port {args.port} is already in use")
+            raise SystemExit(f"[Diffusion Interface] Port {args.port} is already in use")
         httpd = create_server(host=host, port=args.port, state_path=state_path, workspace=workspace)
     else:
         preferred = workspace_lib.read_server_info(workspace).get("port")
@@ -2003,10 +1528,10 @@ def main(argv: Optional[List[str]] = None) -> None:
         "server_id": store.server_id,
     })
     if args.agent_connected:
-        store.register_agent_heartbeat(os.environ.get("MINDFUSION_AGENT_NAME", DEFAULT_AGENT_NAME), mode="agent_bridge")
+        store.register_agent_heartbeat(os.environ.get("DIFFUSION_INTERFACE_AGENT_NAME", DEFAULT_AGENT_NAME), mode="agent_bridge")
 
     print("============================================================")
-    print(f"  MindFusion LLM Diffusion Studio running at: {url}")
+    print(f"  Diffusion Interface running at: {url}")
     print(f"  Workspace: {workspace}")
     print(f"  Documents: {store.documents_dir}")
     print("============================================================")
@@ -2018,7 +1543,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("\n[MindFusion] Shutting down server...")
+        print("\n[Diffusion Interface] Shutting down server...")
         httpd.server_close()
 
 

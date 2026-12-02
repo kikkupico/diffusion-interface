@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
-  <title>MindFusion</title>
+  <title>Diffusion Interface</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='25' x='4' font-size='26'>✦</text></svg>" />
   <style>
     :root {
@@ -595,7 +595,7 @@
         r = await fetch(path, opts);
       } catch (e) {
         setOnline(false);
-        throw new Error("Can't reach the MindFusion server.");
+        throw new Error("Can't reach the Diffusion Interface server.");
       }
       let data = {};
       try { data = await r.json(); } catch (e) {}
@@ -1160,7 +1160,7 @@
       if (!agent) return "";
       if (agent.live_session) return "Agent live session connected · diffusions go to your agent";
       if (agent.fallback_backends?.length) return `No live agent session · using ${agent.fallback_backends.join(", ")}`;
-      return "No agent connected · run the mindfusion skill in your agent, install an agent CLI, or set an API key";
+      return "No agent connected · run the diffusion-interface skill in your agent, install an agent CLI, or set an API key";
     }
     function updateDot() {
       const dot = $("agentDot");
@@ -1335,7 +1335,7 @@
       const currentDoc = (state.documents || []).find(d => d.is_current);
       const title = (currentDoc && currentDoc.title) || (node && node.title) || "Untitled";
       $("docLabel").textContent = title;
-      document.title = `${title} · MindFusion`;
+      document.title = `${title} · Diffusion Interface`;
       updateDot();
 
       const job = runningJob(state);

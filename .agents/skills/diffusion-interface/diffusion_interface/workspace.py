@@ -11,9 +11,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-APP_ID = "mindfusion"
-STATE_DIR = ".mindfusion"
-BRIDGE_HEADER = "X-MindFusion-Bridge"  # marks agent calls; web pages cannot send it cross-origin
+APP_ID = "diffusion-interface"
+STATE_DIR = ".diffusion-interface"
+BRIDGE_HEADER = "X-Diffusion-Interface-Bridge"  # marks agent calls; web pages cannot send it cross-origin
 
 
 def _git(cwd: Path, *args: str) -> Optional[subprocess.CompletedProcess]:
@@ -24,12 +24,12 @@ def _git(cwd: Path, *args: str) -> Optional[subprocess.CompletedProcess]:
 
 
 def resolve_workspace(explicit: Optional[str] = None) -> Path:
-    """`explicit`, else $MINDFUSION_WORKSPACE, else the git root of the cwd, else the cwd."""
-    chosen = explicit or os.environ.get("MINDFUSION_WORKSPACE")
+    """`explicit`, else $DIFFUSION_INTERFACE_WORKSPACE, else the git root of the cwd, else the cwd."""
+    chosen = explicit or os.environ.get("DIFFUSION_INTERFACE_WORKSPACE")
     if chosen:
         path = Path(chosen).expanduser().resolve()
         if not path.is_dir():
-            raise SystemExit(f"[MindFusion] Workspace does not exist: {path}")
+            raise SystemExit(f"[Diffusion Interface] Workspace does not exist: {path}")
         return path
     cwd = Path.cwd().resolve()
     res = _git(cwd, "rev-parse", "--show-toplevel")
@@ -62,7 +62,7 @@ def write_server_info(workspace: Path, info: Dict[str, Any]) -> None:
 
 
 def probe(url: str, timeout: float = 2.0) -> Optional[Dict[str, Any]]:
-    """The identity of the MindFusion server at `url`; None for anything else that happens to answer."""
+    """The identity of the Diffusion Interface server at `url`; None for anything else that happens to answer."""
     try:
         with urllib.request.urlopen(f"{url.rstrip('/')}/api/identity", timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))

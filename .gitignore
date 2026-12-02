@@ -1,5 +1,5 @@
 # Local runtime state and generated documents
-.mindfusion/
+.diffusion-interface/
 diffusions/
 *.pid
 *.log

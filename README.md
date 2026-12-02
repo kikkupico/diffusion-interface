@@ -1,16 +1,20 @@
-# MindFusion
+# Diffusion Interface
 
-**A diffusion-style interface to agents, instead of a conversational one.**
+[![tests](https://github.com/kikkupico/diffusion-interface/actions/workflows/tests.yml/badge.svg)](https://github.com/kikkupico/diffusion-interface/actions/workflows/tests.yml)
 
-Chat makes you talk *about* the thing you want. The real work piles up in a scrolling
-transcript, and every change means describing it in a new message. MindFusion drops the
-conversation. There is only the page.
+**A diffusion-style interface to LLM agents. You refine a page in passes instead of chatting about it.**
 
-You write rough notes and tap **✦**. Your agent refines the whole page in one pass, the way
-an image model denoises a canvas. The result becomes a new version in a branching tree.
-You steer the next pass on the page itself:
+![Rough notes with a // comment on the left, the agent's first pass on the right](docs/before-after.png)
 
-| Image diffusion | MindFusion |
+Chat makes you talk *about* the thing you want. The real work gets buried in a scrolling
+transcript, and every change means describing it in a new message. This drops the conversation.
+There is only the page.
+
+You write rough notes and tap **✦**. Your agent rewrites the whole page in one pass, the way an
+image model denoises a canvas, and the result becomes a new version in a branching tree. You steer
+the next pass on the page itself:
+
+| Image diffusion | Diffusion Interface |
 |---|---|
 | Noisy canvas | Your rough notes |
 | Denoising step | One ✦ pass over the whole page |
@@ -19,28 +23,64 @@ You steer the next pass on the page itself:
 | Reroll the seed | **↻ another take** on the same input |
 | Seed history | A branching version tree with diffs |
 
-The state is the artifact, not a transcript. You never scroll back to find "the good
-version": you open the version tree and branch from it.
+The state is the artifact, not a transcript. You never scroll back to find "the good version":
+you open the version tree and branch from it.
 
-> "Diffusion" describes the interaction, not the model. Any LLM agent can do the generation.
+> **Is it actually diffusion?** No. "Diffusion" describes the interaction, not the model. Each pass
+> is an ordinary LLM call made by whatever agent you already use.
 
-It is a zero-dependency Python server ([`server.py`](.agents/skills/mindfusion/mindfusion/server.py)) with a
-single-file, phone-friendly UI. It ships as an agent skill
-([`.agents/skills/mindfusion/SKILL.md`](.agents/skills/mindfusion/SKILL.md), also linked at
-`.claude/skills/mindfusion`), so **whichever agent runs the skill does the writing**: Claude
-Code, Codex, Gemini CLI, Antigravity, or any other harness that can run a background command.
+## How it works
+
+```
+ browser (the page)            local server                 your agent session
+ ──────────────────            ────────────                 ──────────────────
+ tap ✦  ───────────────▶  queues a job  ◀──── long-poll ──── agent_bridge.py listen
+                                         ───── job JSON ───▶ (exits: agent wakes up)
+                                                             agent writes the next version
+ new version appears  ◀──  stores v(n+1) ◀──── push ─────── agent_bridge.py push
+```
+
+It ships as an [agent skill](.agents/skills/diffusion-interface/SKILL.md). **The agent running
+the skill does the writing**, with its own model, context and tools: Claude Code, Codex,
+Gemini CLI, Antigravity, or any harness that can run a background command and wake when it exits.
+There are no API keys to configure and no second model.
+
+The rest is a zero-dependency Python server (stdlib only) and a single-file, phone-friendly UI.
+Documents are plain folders of HTML versions plus a `tree.json`.
+
+## Quickstart
+
+Clone it and link the skill into your agent. For Claude Code:
+
+```bash
+git clone https://github.com/kikkupico/diffusion-interface
+ln -s "$PWD/diffusion-interface/.agents/skills/diffusion-interface" ~/.claude/skills/diffusion-interface
+```
+
+Then, in any project, ask your agent: *"open the diffusion interface"*. It starts the server,
+opens the page and starts listening. For other agents, put the same folder wherever they load
+skills from, or just point them at `SKILL.md`.
+
+Without an agent session you can still run the server on its own:
+
+```bash
+pip install git+https://github.com/kikkupico/diffusion-interface
+diffusion-interface --open-browser
+```
+
+It then uses a headless fallback (see [Who writes](#who-writes)).
 
 ## Using it
 
 | Do this | How |
 |---|---|
 | Diffuse | Tap **✦** or press ⌘/Ctrl+Enter. Tap it again while it spins to cancel. |
-| Steer | Put an instruction on its own line starting with `//`, e.g. `// add a timeline`. It's highlighted in the page and sent to the agent as a comment. |
+| Steer | Put an instruction on its own line starting with `//`, e.g. `// add a timeline`. It's highlighted on the page and sent to the agent as a comment. |
 | Comment on text | Select text, tap **//** (or press ⌘/Ctrl+/), and type what should change. |
 | Edit | Type anywhere. Edits to a generated version are kept as a **draft** (orange dot on the version pill), so the original stays intact. The next ✦ uses the draft. |
 | Versions | Open the **v‹n›** menu to jump or branch from any version. From there you can also save edits as a version, discard edits, or ask for **↻ another take** on the same input. |
 | Compare | **±** shows a word-level diff against the parent version. |
-| Documents | Tap the title to switch documents or start a new one. Each document is a folder in `.mindfusion/diffusions/`. |
+| Documents | Tap the title to switch documents or start a new one. |
 
 The dot next to the title shows who will do the writing:
 
@@ -49,61 +89,50 @@ The dot next to the title shows who will do the writing:
 - **Amber:** nothing is available.
 - **Red:** the server is unreachable.
 
-## Running
+### Who writes
 
-```bash
-# via the skill helper (reuses a running server)
-bash .agents/skills/mindfusion/scripts/start_server.sh
+1. **Live agent session (preferred).** The agent runs `agent_bridge.py listen` in the background.
+   When you tap ✦ it receives the job, writes the page and runs `agent_bridge.py push`.
+   [SKILL.md](.agents/skills/diffusion-interface/SKILL.md) has the full loop.
+2. **Headless agent CLI.** Set `DIFFUSION_INTERFACE_AGENT_CMD` (for example `"claude -p"`,
+   `"codex exec"` or `"gemini -p"`); the prompt is appended as the last argument. Without it,
+   the first of `claude`, `codex`, `gemini` or `agy` found on PATH is used.
+3. **APIs.** `GEMINI_API_KEY` or `OPENAI_API_KEY`. Override the models with
+   `DIFFUSION_INTERFACE_GEMINI_MODEL` / `DIFFUSION_INTERFACE_OPENAI_MODEL`.
 
-# or install the command
-pip install . && mindfusion --open-browser
-```
-
-Add `--lan` to open it from a phone on the same network. There is no authentication, so by default
-it only listens on this machine. Requests from other websites are refused, and the page must be
-opened through `localhost`, an IP address or this machine's own name.
-
-### Using it in other projects
-
-The skill folder is self-contained, so link it into your agent's global skills. For Claude Code:
-
-```bash
-ln -s "$PWD/.agents/skills/mindfusion" ~/.claude/skills/mindfusion
-```
+### Workspaces
 
 Each project is its own workspace: the git root, or the current directory outside git
-(`--workspace PATH` overrides it). It has its own server, port and documents, all recorded in
-`<workspace>/.mindfusion/`. The agent bridge finds the right server from the directory it runs in.
-Git is left alone by default; pass `--git-exclude` to ignore the folder through `.git/info/exclude`.
+(`--workspace PATH` overrides it). It has its own server, port and documents, all kept in
+`<workspace>/.diffusion-interface/`. The bridge finds the right server from the directory it runs
+in. Git is left alone by default; pass `--git-exclude` to ignore the folder through
+`.git/info/exclude`.
 
-Documents from older versions in `<workspace>/diffusions/` keep working where they are.
+### Phone and security
 
-### Who generates
-
-1. **Live agent session (preferred).** The agent runs
-   `agent_bridge.py --agent-name "<name>" listen` in the background. When you tap ✦ it
-   receives the job, writes the HTML and runs `agent_bridge.py push`. See SKILL.md for the
-   full loop.
-2. **Headless agent CLI (fallback).** Set `MINDFUSION_AGENT_CMD` (for example
-   `"claude -p"`, `"codex exec"` or `"gemini -p"`); the prompt is appended as the last
-   argument. Without it, the first of `claude`, `codex`, `gemini` or `agy` found on PATH is
-   used.
-3. **APIs.** `GEMINI_API_KEY` or `OPENAI_API_KEY`.
-4. **`local_synth`.** An offline template synthesizer, mainly for tests.
+By default the server only listens on `127.0.0.1`. Add `--lan` to use it from a phone on the same
+network. **There is no authentication**, so only do that on a network you trust. Requests from
+other websites are refused (Origin and Host checks, plus a bridge header that browsers can't send
+cross-origin), and generated HTML is sanitized before it is rendered.
 
 ### Agent bridge
 
 ```bash
-python3 .agents/skills/mindfusion/scripts/agent_bridge.py status          # active version, draft, comments, pending jobs
-python3 .agents/skills/mindfusion/scripts/agent_bridge.py listen          # block until the user taps ✦
-python3 .agents/skills/mindfusion/scripts/agent_bridge.py push --job-id <id> --title "…" --content-file out.html
+B=.agents/skills/diffusion-interface/scripts/agent_bridge.py
+python3 $B status     # active version, draft, comments, pending jobs
+python3 $B listen     # block until the user taps ✦
+python3 $B push --job-id <id> --title "…" --content-file out.html
 ```
 
-## Tests
+## Development
 
 ```bash
 python3 -m unittest discover -s tests
 ```
+
+Python 3.9+, no dependencies. The server is
+[`server.py`](.agents/skills/diffusion-interface/diffusion_interface/server.py) and the UI is
+[`index.html`](.agents/skills/diffusion-interface/diffusion_interface/static/index.html).
 
 ## License
 

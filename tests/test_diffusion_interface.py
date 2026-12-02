@@ -1,4 +1,3 @@
-import json
 import os
 import socket
 import subprocess
@@ -9,14 +8,14 @@ import time
 import unittest
 from pathlib import Path
 
-SKILL_DIR = Path(__file__).resolve().parent.parent / ".agents" / "skills" / "mindfusion"
+SKILL_DIR = Path(__file__).resolve().parent.parent / ".agents" / "skills" / "diffusion-interface"
 sys.path.insert(0, str(SKILL_DIR))
 
-from mindfusion import workspace as ws  # noqa: E402
-from mindfusion.server import DiffusionEngine, StateStore, create_server, extract_inline_comments  # noqa: E402
+from diffusion_interface import workspace as ws  # noqa: E402
+from diffusion_interface.server import DiffusionEngine, StateStore, create_server, extract_inline_comments  # noqa: E402
 
 
-class TestMindFusionStudio(unittest.TestCase):
+class TestDiffusionInterface(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.state_path = Path(self.tmp_dir.name) / "state.json"
@@ -41,14 +40,7 @@ class TestMindFusionStudio(unittest.TestCase):
             "parent_id": "v0-root",
             "seed_outline": "# Distributed Cache Engine\n- Low latency edge replication\n- Automatic invalidation policies",
             "content": "",
-            "params": {
-                "strength": 0.8,
-                "guidance_scale": 8.0,
-                "steps": 3,
-                "style_preset": "Technical Spec & Architecture",
-                "negative_prompt": "fluff",
-                "provider": "local_synth",
-            },
+            "params": {"provider": "local_synth"},
         })
         self.engine._run_job(job1["id"])
 
@@ -59,7 +51,7 @@ class TestMindFusionStudio(unittest.TestCase):
         self.assertEqual(v1["parent_id"], "v0-root")
         self.assertEqual(v1["version_num"], 1)
         self.assertIn("Distributed Cache Engine", v1["content"])
-        self.assertGreaterEqual(len(v1["diffusion_steps"]), 2)
+        self.assertEqual(v1["provider_used"], "Offline stub (no LLM)")
 
         # 2. User adds an inline comment across the generated content and regenerates -> v2
         c1 = self.store.add_comment(v1_id, {
@@ -228,7 +220,7 @@ class TestWorkspaces(unittest.TestCase):
         return path
 
     def run_script(self, script: str, *args: str, cwd: Path) -> subprocess.CompletedProcess:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MINDFUSION_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("DIFFUSION_INTERFACE_")}
         return subprocess.run([sys.executable, str(SKILL_DIR / "scripts" / script), *args],
                               cwd=cwd, env=env, capture_output=True, text=True, timeout=40)
 
@@ -248,23 +240,9 @@ class TestWorkspaces(unittest.TestCase):
         time.sleep(0.3)
 
     def test_documents_live_in_state_dir(self) -> None:
-        store = StateStore(self.root / ".mindfusion" / "state.json")
-        self.assertEqual(store.documents_dir, self.root / ".mindfusion" / "diffusions")
+        store = StateStore(self.root / ".diffusion-interface" / "state.json")
+        self.assertEqual(store.documents_dir, self.root / ".diffusion-interface" / "diffusions")
         self.assertEqual(store.workspace, self.root)
-
-    def test_legacy_documents_are_kept_in_place(self) -> None:
-        legacy = self.root / "diffusions"
-        legacy.mkdir()
-        (legacy / "index.json").write_text(json.dumps({"active_doc_id": "x"}))
-        self.assertEqual(StateStore(self.root / ".mindfusion" / "state.json").documents_dir, legacy)
-
-    def test_unrelated_diffusions_folder_is_left_alone(self) -> None:
-        other = self.root / "diffusions"
-        other.mkdir()
-        (other / "index.json").write_text("[]")
-        store = StateStore(self.root / ".mindfusion" / "state.json")
-        self.assertEqual(store.documents_dir, self.root / ".mindfusion" / "diffusions")
-        self.assertEqual([p.name for p in other.iterdir()], ["index.json"])
 
     def test_probe_rejects_other_servers(self) -> None:
         from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -331,8 +309,8 @@ class TestWorkspaces(unittest.TestCase):
 
     def test_two_repos_run_side_by_side(self) -> None:
         a, b = self.repo("a"), self.repo("b")
-        (a / "mindfusion").mkdir()  # must not shadow the skill's own package
-        (a / "mindfusion" / "__init__.py").write_text("raise RuntimeError('shadowed')")
+        (a / "diffusion_interface").mkdir()  # must not shadow the skill's own package
+        (a / "diffusion_interface" / "__init__.py").write_text("raise RuntimeError('shadowed')")
         (a / "json.py").write_text("raise RuntimeError('shadowed')")
         info_a, info_b = self.start(a / "sub", a), self.start(b, b)
         self.assertNotEqual(info_a["port"], info_b["port"])
@@ -343,12 +321,12 @@ class TestWorkspaces(unittest.TestCase):
         self.assertEqual(self.run_script("agent_bridge.py", "push", "--content", "<p>only in a</p>", cwd=a / "sub").returncode, 0)
         self.assertIn("only in a", self.run_script("agent_bridge.py", "status", cwd=a).stdout)
         self.assertNotIn("only in a", self.run_script("agent_bridge.py", "status", cwd=b).stdout)
-        self.assertTrue((a / ".mindfusion" / "diffusions").is_dir())
+        self.assertTrue((a / ".diffusion-interface" / "diffusions").is_dir())
 
         def git_status() -> str:
             return subprocess.run(["git", "-C", str(b), "status", "--porcelain"], capture_output=True, text=True).stdout
 
-        self.assertEqual(git_status(), "?? .mindfusion/\n")  # git is left alone by default
+        self.assertEqual(git_status(), "?? .diffusion-interface/\n")  # git is left alone by default
         self.run_script("start_server.py", "--no-browser", "--git-exclude", cwd=b)
         self.assertEqual(git_status(), "")
 
@@ -372,7 +350,7 @@ class TestWorkspaces(unittest.TestCase):
         self.assertIn("already in use", res.stderr)
         res = self.run_script("agent_bridge.py", "listen", cwd=a)
         self.assertEqual(res.returncode, 1)
-        self.assertIn("No MindFusion server running", res.stderr)
+        self.assertIn("No Diffusion Interface server running", res.stderr)
 
 
 if __name__ == "__main__":

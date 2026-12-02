@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start (or reuse) the MindFusion server for a workspace, then print its URL."""
+"""Start (or reuse) the Diffusion Interface server for a workspace, then print its URL."""
 
 from __future__ import annotations
 
@@ -17,19 +17,19 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from mindfusion import workspace as ws  # noqa: E402
+from diffusion_interface import workspace as ws  # noqa: E402
 
 
 def report(server: dict, root: Path, verb: str) -> None:
     bridge = shlex.join(["python3", str(SCRIPT_DIR / "agent_bridge.py"), "--workspace", str(root)])
-    print(f"[MindFusion] {verb} server (PID {server.get('pid')}) at {server['url']}")
-    print(f"[MindFusion] Workspace: {root}")
-    print(f"[MindFusion] Bridge: {bridge}")
+    print(f"[Diffusion Interface] {verb} server (PID {server.get('pid')}) at {server['url']}")
+    print(f"[Diffusion Interface] Workspace: {root}")
+    print(f"[Diffusion Interface] Bridge: {bridge}")
 
 
 def main() -> int:
     if sys.argv[1:2] == ["--serve"]:  # the detached child
-        from mindfusion.server import main as serve
+        from diffusion_interface.server import main as serve
         serve(sys.argv[2:])
         return 0
 
@@ -38,7 +38,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, help="Require this port (default: last used, else first free from 8765)")
     parser.add_argument("--host", default=None, help="Address to bind (default: 127.0.0.1)")
     parser.add_argument("--lan", action="store_true", help="Bind to 0.0.0.0 so phones on the network can connect")
-    parser.add_argument("--git-exclude", action="store_true", help="Add .mindfusion/ to the repo's .git/info/exclude")
+    parser.add_argument("--git-exclude", action="store_true", help="Add .diffusion-interface/ to the repo's .git/info/exclude")
     parser.add_argument("--open-browser", dest="browser", action="store_true", default=True)
     parser.add_argument("--no-browser", dest="browser", action="store_false")
     args = parser.parse_args()
@@ -52,7 +52,7 @@ def main() -> int:
     server = ws.find_server(root)
     if server:
         report(server, root, "Reusing")
-        body = json.dumps({"agent_name": os.environ.get("MINDFUSION_AGENT_NAME", "Agent"), "mode": "agent_bridge"})
+        body = json.dumps({"agent_name": os.environ.get("DIFFUSION_INTERFACE_AGENT_NAME", "Agent"), "mode": "agent_bridge"})
         try:
             urllib.request.urlopen(urllib.request.Request(
                 f"{server['url']}/api/agent/heartbeat", data=body.encode(),
@@ -61,7 +61,7 @@ def main() -> int:
             pass
         for flag, wanted, actual in (("--port", args.port, server["port"]), ("--host/--lan", host, server.get("host"))):
             if wanted is not None and wanted != actual:
-                print(f"[MindFusion] Note: {flag} ignored (running on {actual}). "
+                print(f"[Diffusion Interface] Note: {flag} ignored (running on {actual}). "
                       f"To change it, stop the server first: kill {server.get('pid')}")
     else:
         ws.state_dir(root).mkdir(parents=True, exist_ok=True)
@@ -86,7 +86,7 @@ def main() -> int:
                 break
             time.sleep(0.2)
         if not server:
-            print(f"[MindFusion] Server failed to start; see {log_path}", file=sys.stderr)
+            print(f"[Diffusion Interface] Server failed to start; see {log_path}", file=sys.stderr)
             print(log_path.read_text(errors="replace")[-1500:], file=sys.stderr)
             return 1
         report(server, root, "Started")
