@@ -83,16 +83,16 @@ cd diffusion-interface && git pull
 What happens next depends on what changed:
 
 - **UI changes:** reload the page. The server reads the UI fresh on every request.
-- **Server or bridge changes** (Python files): restart the project's server. Its PID is in
-  `<project>/.diffusion-interface/server.json`:
+- **Server or bridge changes** (Python files): restart the project's server from the project folder.
+  It keeps the same port and your documents:
   ```bash
-  kill $(python3 -c "import json;print(json.load(open('.diffusion-interface/server.json'))['pid'])")
+  bash ~/.claude/skills/diffusion-interface/scripts/start_server.sh --restart
   ```
-  Then ask your agent to open the diffusion interface again. It keeps the same port.
+  Or just ask your agent to *"restart the diffusion interface"*.
 - **SKILL.md changes:** start a new agent session so it reads the new instructions.
 
-If you installed with pip, run `pip install -U git+https://github.com/kikkupico/diffusion-interface`
-and restart the server.
+If you installed with pip, run `pip install -U git+https://github.com/kikkupico/diffusion-interface`,
+then stop the running `diffusion-interface` process and start it again.
 
 ## Using it
 

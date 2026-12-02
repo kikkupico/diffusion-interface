@@ -1271,6 +1271,7 @@ class DiffusionInterfaceHandler(BaseHTTPRequestHandler):
                 "app": workspace_lib.APP_ID,
                 "workspace": str(self.store.workspace),
                 "server_id": self.store.server_id,
+                "pid": os.getpid(),
             })
             return
 

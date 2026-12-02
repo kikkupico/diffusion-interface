@@ -330,10 +330,10 @@ diffusion-interface --open-browser</pre>
 <pre class="has-copy"><button class="copy" data-copy="cd diffusion-interface &amp;&amp; git pull">copy</button>cd diffusion-interface &amp;&amp; git pull</pre>
     <ul class="update-list">
       <li><strong>UI changes:</strong> reload the page. The server reads the UI fresh on every request.</li>
-      <li><strong>Server changes</strong> (Python files): restart the server. Its PID is in <code>.diffusion-interface/server.json</code>; kill it and ask your agent to open the interface again. The port stays the same.</li>
+      <li><strong>Server changes</strong> (Python files): run <code>start_server.sh --restart</code> from the project, or ask your agent to “restart the diffusion interface”. Same port, same documents.</li>
       <li><strong>SKILL.md changes:</strong> start a new agent session so it reads the new instructions.</li>
     </ul>
-    <p style="margin:0">Installed with pip? Run <code>pip install -U git+https://github.com/kikkupico/diffusion-interface</code> and restart the server.</p>
+    <p style="margin:0">Installed with pip? Run <code>pip install -U git+https://github.com/kikkupico/diffusion-interface</code>, then stop and start <code>diffusion-interface</code>.</p>
   </section>
   <div class="install-side">
     <div class="cell red" style="display:flex;flex-direction:column;justify-content:flex-end">

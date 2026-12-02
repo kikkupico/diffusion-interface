@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import subprocess
@@ -6,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent.parent / ".agents" / "skills" / "diffusion-interface"
@@ -332,6 +334,25 @@ class TestWorkspaces(unittest.TestCase):
 
         self.stop(info_b["pid"])
         self.assertEqual(self.start(b, b)["port"], info_b["port"])  # port is sticky
+
+    def test_restart_replaces_the_server_on_the_same_port(self) -> None:
+        a = self.repo("a")
+        first = self.start(a, a)
+        url = f"http://127.0.0.1:{first['port']}"
+        doc_before = json.loads(urllib.request.urlopen(f"{url}/api/state").read())["doc_id"]
+
+        second = self.start(a, a, "--restart")
+        self.assertNotEqual(second["pid"], first["pid"])
+        self.assertEqual(second["port"], first["port"])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(first["pid"], 0)
+        self.assertEqual(ws.probe(url)["pid"], second["pid"])
+        self.assertEqual(json.loads(urllib.request.urlopen(f"{url}/api/state").read())["doc_id"], doc_before)
+
+    def test_restart_without_a_running_server_just_starts_one(self) -> None:
+        a = self.repo("a")
+        info = self.start(a, a, "--restart")
+        self.assertEqual(ws.probe(f"http://127.0.0.1:{info['port']}")["pid"], info["pid"])
 
     def test_second_server_for_a_workspace_is_refused(self) -> None:
         a = self.repo("a")

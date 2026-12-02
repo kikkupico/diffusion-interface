@@ -38,6 +38,9 @@ bash <skill-dir>/scripts/start_server.sh
   the **URL**, the **workspace**, and a **Bridge** command that works from any directory.
 - The port is the one last used here, else the first free one from 8765. `--port N` forces one.
 - `--workspace PATH` picks another project. `--no-browser` skips opening the page.
+- `--restart` stops this workspace's running server first and starts a fresh one on the same port,
+  keeping the documents. Use it when the user asks to restart, after the skill was updated, or to
+  change `--port`/`--lan` on a running server. Restart the listener (Step 3) afterwards.
 - Documents are saved in `<workspace>/.diffusion-interface/diffusions/`. Git is left alone, so in a git repo
   the folder shows up as untracked. Only if the user asks to ignore it, pass `--git-exclude`
   (adds it to `.git/info/exclude`; works on a running server too).
