@@ -1,9 +1,14 @@
+from __future__ import annotations
+
+import errno
 import html as html_lib
+import ipaddress
 import json
 import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -17,6 +22,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
+
+from . import workspace as workspace_lib
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 
 
 DEFAULT_PORT = 8765
@@ -198,13 +210,13 @@ def extract_inline_comments(content: str) -> Tuple[List[Dict[str, Any]], str]:
 class StateStore:
     """Manages persistent document folders, each with its own version tree and saved HTML versions."""
 
-    def __init__(self, state_path: Path):
+    def __init__(self, state_path: Path, workspace: Optional[Path] = None):
         self.state_path = state_path
         self.base_dir = self.state_path.parent
-        if self.base_dir.name == ".mindfusion":
-            self.documents_dir = self.base_dir.parent / "diffusions"
-        else:
-            self.documents_dir = self.base_dir / "diffusions"
+        if workspace is None:
+            workspace = self.base_dir.parent if self.base_dir.name == workspace_lib.STATE_DIR else self.base_dir
+        self.workspace = workspace.resolve()
+        self.documents_dir = _documents_dir(self.base_dir)
         self.documents_dir.mkdir(parents=True, exist_ok=True)
         self.index_path = self.documents_dir / "index.json"
         self.lock = threading.RLock()
@@ -1377,6 +1389,7 @@ Your task is to synthesize or refine the document into a rich, semantic HTML fra
             text=True,
             timeout=180,
             stdin=subprocess.DEVNULL,
+            cwd=str(self.store.workspace),  # the fallback agent should see the workspace's files
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return self._strip_outer_fences(proc.stdout.strip())
@@ -1617,6 +1630,22 @@ Your task is to synthesize or refine the document into a rich, semantic HTML fra
         return result
 
 
+def _trusted_host(host: str) -> bool:
+    """IP literals and this machine's own names. DNS rebinding needs a domain the attacker controls."""
+    try:
+        name = urlparse(f"//{host}").hostname or ""
+    except ValueError:
+        return False
+    machine = socket.gethostname().lower()
+    if name in ("localhost", machine, f"{machine}.local"):
+        return bool(name)
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return False
+
+
 class MindFusionHTTPHandler(BaseHTTPRequestHandler):
     store: StateStore
     engine: DiffusionEngine
@@ -1632,7 +1661,6 @@ class MindFusionHTTPHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1643,16 +1671,39 @@ class MindFusionHTTPHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length).decode("utf-8")
         return json.loads(raw) if raw.strip() else {}
 
-    def do_OPTIONS(self) -> None:
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.end_headers()
+    def _rejection(self, path: str) -> Optional[Tuple[int, str]]:
+        """Why this request must not be served, if it may come from another website in the user's browser.
+
+        There are deliberately no CORS headers and no OPTIONS handler, so anything that needs a preflight
+        (JSON bodies, the bridge header) cannot be sent cross-origin at all.
+        """
+        host = (self.headers.get("Host") or "").strip().lower()
+        if not _trusted_host(host):  # DNS rebinding: the attacker's domain resolving to this server
+            return 403, "Host not allowed; use localhost or the machine's IP address"
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.strip().lower() != f"http://{host}":
+            return 403, "Cross-origin requests are not allowed"
+        if path.startswith("/api/"):
+            if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):
+                return 403, "Cross-site requests are not allowed"
+            # A GET here can claim jobs, and plain-HTTP LAN pages send no Sec-Fetch headers.
+            if path.startswith("/api/agent/") and self.headers.get(workspace_lib.BRIDGE_HEADER) is None:
+                return 403, f"Missing {workspace_lib.BRIDGE_HEADER} header"
+        if self.command == "POST" and self.headers.get_content_type() != "application/json":
+            return 415, "Content-Type must be application/json"
+        return None
+
+    def _refuse(self, path: str) -> bool:
+        rejection = self._rejection(path)
+        if rejection:
+            self._send_json({"error": rejection[1]}, status=rejection[0])
+        return rejection is not None
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        if self._refuse(path):
+            return
 
         if path == "/api/state":
             # Long-poll: `?since=<state_version>&wait=<seconds>` blocks until something changes, so
@@ -1675,6 +1726,14 @@ class MindFusionHTTPHandler(BaseHTTPRequestHandler):
                     })
                     return
             self._send_json(self.store.get_snapshot())
+            return
+
+        if path == "/api/identity":
+            self._send_json({
+                "app": workspace_lib.APP_ID,
+                "workspace": str(self.store.workspace),
+                "server_id": self.store.server_id,
+            })
             return
 
         if path == "/api/agent/wait":
@@ -1734,6 +1793,8 @@ class MindFusionHTTPHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        if self._refuse(path):
+            return
         try:
             body = self._read_json_body()
         except Exception as e:
@@ -1840,47 +1901,115 @@ class MindFusionHTTPHandler(BaseHTTPRequestHandler):
             self._send_json({"error": str(e)}, status=500)
 
 
-def create_server(host: str = "0.0.0.0", port: int = DEFAULT_PORT, state_path: Optional[Path] = None) -> ThreadingHTTPServer:
+def _documents_dir(base_dir: Path) -> Path:
+    if base_dir.name != workspace_lib.STATE_DIR:
+        return base_dir / "diffusions"
+    current = base_dir / "diffusions"
+    # Older versions kept documents in <workspace>/diffusions. Keep using that folder where it exists
+    # rather than moving the user's files. The index check avoids adopting an unrelated folder.
+    legacy = base_dir.parent / "diffusions"
+    if not (current / "index.json").exists():
+        try:
+            if "active_doc_id" in json.loads((legacy / "index.json").read_text(encoding="utf-8")):
+                return legacy
+        except (OSError, ValueError, TypeError):
+            pass
+    return current
+
+
+def create_server(
+    host: str = "127.0.0.1",
+    port: int = DEFAULT_PORT,
+    state_path: Optional[Path] = None,
+    workspace: Optional[Path] = None,
+) -> ThreadingHTTPServer:
     if state_path is None:
-        state_path = Path.cwd() / ".mindfusion" / "state.json"
-    store = StateStore(state_path)
-    engine = DiffusionEngine(store)
+        state_path = (workspace or Path.cwd()) / workspace_lib.STATE_DIR / "state.json"
 
     class BoundHandler(MindFusionHTTPHandler):
         pass
 
-    BoundHandler.store = store
-    BoundHandler.engine = engine
     ThreadingHTTPServer.daemon_threads = True  # long-poll threads must not block shutdown
-    httpd = ThreadingHTTPServer((host, port), BoundHandler)
+    httpd = ThreadingHTTPServer((host, port), BoundHandler)  # bind first: a taken port must not touch storage
+    BoundHandler.store = StateStore(state_path, workspace)
+    BoundHandler.engine = DiffusionEngine(BoundHandler.store)
     return httpd
 
 
-def main() -> None:
+def _create_on_free_port(host: str, preferred: Optional[int], **kwargs: Any) -> ThreadingHTTPServer:
+    candidates = ([preferred] if preferred else []) + list(range(DEFAULT_PORT, DEFAULT_PORT + 100))
+    for port in candidates:
+        if workspace_lib.port_in_use(port):
+            continue
+        try:
+            return create_server(host=host, port=port, **kwargs)
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE:
+                raise
+    raise SystemExit(f"[MindFusion] No free port between {candidates[0]} and {candidates[-1]}")
+
+
+def _lock_workspace(workspace: Path) -> Any:
+    """Held for the life of the process, so two servers never write the same documents."""
+    handle = (workspace_lib.state_dir(workspace) / "server.lock").open("a")
+    if fcntl is not None:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise SystemExit(f"[MindFusion] A server is already running for {workspace}")
+    return handle
+
+
+def main(argv: Optional[List[str]] = None) -> None:
     import argparse
 
     parser = argparse.ArgumentParser(description="MindFusion: LLM Diffusion & Version Tree Studio")
-    parser.add_argument("--host", default="0.0.0.0", help="Host address to bind (default: 0.0.0.0)")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Port to listen on (default: {DEFAULT_PORT})")
-    parser.add_argument(
-        "--state-file",
-        default=str(Path.cwd() / ".mindfusion" / "state.json"),
-        help="Path to persistent version tree JSON state file",
-    )
+    parser.add_argument("--workspace", help="Folder to work in (default: git root of the current directory)")
+    parser.add_argument("--host", default=None, help="Host address to bind (default: 127.0.0.1)")
+    parser.add_argument("--lan", action="store_true", help="Bind to 0.0.0.0 so other devices can connect (no auth)")
+    parser.add_argument("--port", type=int, help=f"Require this port (default: last used, else first free from {DEFAULT_PORT})")
+    parser.add_argument("--state-file", help="Path to the state JSON file (default: <workspace>/.mindfusion/state.json)")
+    parser.add_argument("--git-exclude", action="store_true", help="Add .mindfusion/ to the repo's .git/info/exclude")
     parser.add_argument("--open-browser", action="store_true", help="Automatically open the MindFusion UI in a browser")
     parser.add_argument("--agent-connected", action="store_true", help="Mark the active agent as connected on startup")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    state_path = Path(args.state_file).resolve()
-    httpd = create_server(host=args.host, port=args.port, state_path=state_path)
+    workspace = workspace_lib.resolve_workspace(args.workspace)
+    host = args.host or ("0.0.0.0" if args.lan else "127.0.0.1")
+    state_path = Path(args.state_file).resolve() if args.state_file else None
+    workspace_lib.state_dir(workspace).mkdir(parents=True, exist_ok=True)
+    if args.git_exclude:
+        workspace_lib.ensure_git_excluded(workspace)
+    lock = _lock_workspace(workspace)  # noqa: F841 (released when the process exits)
+
+    if args.port is not None:
+        if args.port and workspace_lib.port_in_use(args.port):
+            raise SystemExit(f"[MindFusion] Port {args.port} is already in use")
+        httpd = create_server(host=host, port=args.port, state_path=state_path, workspace=workspace)
+    else:
+        preferred = workspace_lib.read_server_info(workspace).get("port")
+        httpd = _create_on_free_port(host, preferred, state_path=state_path, workspace=workspace)
+
+    store = httpd.RequestHandlerClass.store
+    port = httpd.server_address[1]
+    url = f"http://{workspace_lib.local_host(host)}:{port}"
+    # Kept after shutdown so the workspace gets the same port (and bookmark) next time.
+    workspace_lib.write_server_info(workspace, {
+        "app": workspace_lib.APP_ID,
+        "workspace": str(workspace),
+        "host": host,
+        "port": port,
+        "pid": os.getpid(),
+        "server_id": store.server_id,
+    })
     if args.agent_connected:
-        httpd.RequestHandlerClass.store.register_agent_heartbeat(os.environ.get("MINDFUSION_AGENT_NAME", DEFAULT_AGENT_NAME), mode="agent_bridge")
+        store.register_agent_heartbeat(os.environ.get("MINDFUSION_AGENT_NAME", DEFAULT_AGENT_NAME), mode="agent_bridge")
 
-    url = f"http://{args.host}:{args.port}"
-    print(f"============================================================")
+    print("============================================================")
     print(f"  MindFusion LLM Diffusion Studio running at: {url}")
-    print(f"  State file: {state_path}")
-    print(f"============================================================")
+    print(f"  Workspace: {workspace}")
+    print(f"  Documents: {store.documents_dir}")
+    print("============================================================")
     sys.stdout.flush()
 
     if args.open_browser:

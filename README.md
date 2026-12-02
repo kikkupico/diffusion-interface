@@ -24,7 +24,7 @@ version": you open the version tree and branch from it.
 
 > "Diffusion" describes the interaction, not the model. Any LLM agent can do the generation.
 
-It is a zero-dependency Python server ([`mindfusion/server.py`](mindfusion/server.py)) with a
+It is a zero-dependency Python server ([`server.py`](.agents/skills/mindfusion/mindfusion/server.py)) with a
 single-file, phone-friendly UI. It ships as an agent skill
 ([`.agents/skills/mindfusion/SKILL.md`](.agents/skills/mindfusion/SKILL.md), also linked at
 `.claude/skills/mindfusion`), so **whichever agent runs the skill does the writing**: Claude
@@ -40,7 +40,7 @@ Code, Codex, Gemini CLI, Antigravity, or any other harness that can run a backgr
 | Edit | Type anywhere. Edits to a generated version are kept as a **draft** (orange dot on the version pill), so the original stays intact. The next ✦ uses the draft. |
 | Versions | Open the **v‹n›** menu to jump or branch from any version. From there you can also save edits as a version, discard edits, or ask for **↻ another take** on the same input. |
 | Compare | **±** shows a word-level diff against the parent version. |
-| Documents | Tap the title to switch documents or start a new one. Each document is a folder in `diffusions/`. |
+| Documents | Tap the title to switch documents or start a new one. Each document is a folder in `.mindfusion/diffusions/`. |
 
 The dot next to the title shows who will do the writing:
 
@@ -53,11 +53,30 @@ The dot next to the title shows who will do the writing:
 
 ```bash
 # via the skill helper (reuses a running server)
-bash .agents/skills/mindfusion/scripts/start_server.sh --port 8765 --open-browser
+bash .agents/skills/mindfusion/scripts/start_server.sh
 
-# or directly
-python3 -m mindfusion.server --host 0.0.0.0 --port 8765 --open-browser
+# or install the command
+pip install . && mindfusion --open-browser
 ```
+
+Add `--lan` to open it from a phone on the same network. There is no authentication, so by default
+it only listens on this machine. Requests from other websites are refused, and the page must be
+opened through `localhost`, an IP address or this machine's own name.
+
+### Using it in other projects
+
+The skill folder is self-contained, so link it into your agent's global skills. For Claude Code:
+
+```bash
+ln -s "$PWD/.agents/skills/mindfusion" ~/.claude/skills/mindfusion
+```
+
+Each project is its own workspace: the git root, or the current directory outside git
+(`--workspace PATH` overrides it). It has its own server, port and documents, all recorded in
+`<workspace>/.mindfusion/`. The agent bridge finds the right server from the directory it runs in.
+Git is left alone by default; pass `--git-exclude` to ignore the folder through `.git/info/exclude`.
+
+Documents from older versions in `<workspace>/diffusions/` keep working where they are.
 
 ### Who generates
 

@@ -13,3 +13,10 @@ dependencies = []
 
 [project.scripts]
 mindfusion = "mindfusion.server:main"
+
+[tool.setuptools]
+package-dir = { "" = ".agents/skills/mindfusion" }
+packages = ["mindfusion"]
+
+[tool.setuptools.package-data]
+mindfusion = ["static/*.html"]

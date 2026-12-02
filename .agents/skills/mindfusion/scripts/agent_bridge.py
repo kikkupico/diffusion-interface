@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Agent Bridge CLI for interacting with a running MindFusion Studio server."""
 
+from __future__ import annotations
+
 import argparse
+import http.client
 import json
 import os
 import sys
@@ -9,13 +12,36 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable, Dict
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from mindfusion import workspace as ws  # noqa: E402
+
+UNREACHABLE_LIMIT = 60.0  # seconds a listener tolerates a missing server (e.g. a restart) before giving up
+
+
+def fail(message: str) -> None:
+    print(f"[MindFusion] {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def resolve_url(args: argparse.Namespace) -> str | None:
+    """--url, then --workspace, then $MINDFUSION_URL, then the server registered for the current workspace."""
+    url = args.url or (None if args.workspace else os.environ.get("MINDFUSION_URL"))
+    if url:
+        return url if ws.probe(url) else None
+    server = ws.find_server(ws.resolve_workspace(args.workspace))
+    return server["url"] if server else None
+
 
 
 def api_request(base_url: str, path: str, method: str = "GET", payload: Dict[str, Any] | None = None, timeout: int = 15) -> Dict[str, Any]:
     url = f"{base_url.rstrip('/')}{path}"
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json"} if payload is not None else {}
+    headers = {ws.BRIDGE_HEADER: "1"}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -96,24 +122,35 @@ def cmd_poll(base_url: str) -> None:
     print(json.dumps(res, indent=2))
 
 
-def cmd_listen(base_url: str, timeout: int = 3600) -> None:
+def cmd_listen(base_url: str, timeout: int, relocate: Callable[[], str | None]) -> None:
     """Blocks until the user taps 'Diffuse' in the web UI, then prints the job JSON and exits 0 (waking the active agent session)."""
+    down_since = None
     while True:
         try:
             query = urllib.parse.urlencode({"timeout": min(timeout, 300), "agent": AGENT_NAME})
             res = api_request(base_url, f"/api/agent/wait?{query}", timeout=min(timeout, 300) + 15)
+            down_since = None
             jobs = res.get("pending_jobs", [])
             if jobs:
                 print(json.dumps({"event": "DIFFUSE_REQUESTED", "jobs": jobs}, indent=2))
                 sys.stdout.flush()
                 return
-        except Exception:
+        except (OSError, ValueError, http.client.HTTPException):
             time.sleep(1.0)
+            found = relocate()  # a restarted server may be on another port
+            if found:
+                base_url = found
+                down_since = None
+                continue
+            down_since = down_since or time.time()
+            if time.time() - down_since > UNREACHABLE_LIMIT:
+                fail("Server went away; start it again with start_server.sh, then restart the listener.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="MindFusion Agent Bridge CLI")
-    parser.add_argument("--url", default=os.environ.get("MINDFUSION_URL", "http://127.0.0.1:8765"), help="MindFusion server URL")
+    parser.add_argument("--url", default=None, help="MindFusion server URL (env MINDFUSION_URL; default: the workspace's running server)")
+    parser.add_argument("--workspace", default=None, help="Workspace folder (default: git root of the current directory)")
     parser.add_argument("--agent-name", default=None, help="Name shown in the UI for this agent (e.g. 'Claude Code'); env MINDFUSION_AGENT_NAME")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -135,14 +172,19 @@ def main() -> None:
     global AGENT_NAME
     if args.agent_name:
         AGENT_NAME = args.agent_name
+    url = resolve_url(args)
+    if not url:
+        explicit = args.url or (None if args.workspace else os.environ.get("MINDFUSION_URL"))
+        where = f"at {explicit}" if explicit else f"for {ws.resolve_workspace(args.workspace)}"
+        fail(f"No MindFusion server running {where}. Start it with start_server.sh.")
     if args.cmd == "status":
-        cmd_status(args.url)
+        cmd_status(url)
     elif args.cmd == "poll":
-        cmd_poll(args.url)
+        cmd_poll(url)
     elif args.cmd == "listen":
-        cmd_listen(args.url, args.timeout)
+        cmd_listen(url, args.timeout, lambda: resolve_url(args))
     elif args.cmd == "push":
-        cmd_push(args.url, args)
+        cmd_push(url, args)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Start (or reuse) the MindFusion server for a workspace, then print its URL."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+import urllib.request
+import webbrowser
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR.parent))
+
+from mindfusion import workspace as ws  # noqa: E402
+
+
+def report(server: dict, root: Path, verb: str) -> None:
+    bridge = shlex.join(["python3", str(SCRIPT_DIR / "agent_bridge.py"), "--workspace", str(root)])
+    print(f"[MindFusion] {verb} server (PID {server.get('pid')}) at {server['url']}")
+    print(f"[MindFusion] Workspace: {root}")
+    print(f"[MindFusion] Bridge: {bridge}")
+
+
+def main() -> int:
+    if sys.argv[1:2] == ["--serve"]:  # the detached child
+        from mindfusion.server import main as serve
+        serve(sys.argv[2:])
+        return 0
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace", help="Folder to work in (default: git root of the current directory)")
+    parser.add_argument("--port", type=int, help="Require this port (default: last used, else first free from 8765)")
+    parser.add_argument("--host", default=None, help="Address to bind (default: 127.0.0.1)")
+    parser.add_argument("--lan", action="store_true", help="Bind to 0.0.0.0 so phones on the network can connect")
+    parser.add_argument("--git-exclude", action="store_true", help="Add .mindfusion/ to the repo's .git/info/exclude")
+    parser.add_argument("--open-browser", dest="browser", action="store_true", default=True)
+    parser.add_argument("--no-browser", dest="browser", action="store_false")
+    args = parser.parse_args()
+
+    root = ws.resolve_workspace(args.workspace)
+    host = args.host or ("0.0.0.0" if args.lan else None)
+
+    if args.git_exclude:
+        ws.ensure_git_excluded(root)
+
+    server = ws.find_server(root)
+    if server:
+        report(server, root, "Reusing")
+        body = json.dumps({"agent_name": os.environ.get("MINDFUSION_AGENT_NAME", "Agent"), "mode": "agent_bridge"})
+        try:
+            urllib.request.urlopen(urllib.request.Request(
+                f"{server['url']}/api/agent/heartbeat", data=body.encode(),
+                headers={"Content-Type": "application/json", ws.BRIDGE_HEADER: "1"}, method="POST"), timeout=5).close()
+        except OSError:
+            pass
+        for flag, wanted, actual in (("--port", args.port, server["port"]), ("--host/--lan", host, server.get("host"))):
+            if wanted is not None and wanted != actual:
+                print(f"[MindFusion] Note: {flag} ignored (running on {actual}). "
+                      f"To change it, stop the server first: kill {server.get('pid')}")
+    else:
+        ws.state_dir(root).mkdir(parents=True, exist_ok=True)
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--serve", "--workspace", str(root), "--agent-connected"]
+        if host:
+            cmd += ["--host", host]
+        if args.port is not None:
+            cmd += ["--port", str(args.port)]
+        log_path = ws.state_dir(root) / "server.log"
+        with log_path.open("w") as log:
+            child = subprocess.Popen(cmd, cwd=str(root), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                     start_new_session=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            server = ws.find_server(root)
+            if server:
+                break
+            if child.poll() is not None:
+                # It may have lost a race to another launcher for this workspace.
+                time.sleep(0.5)
+                server = ws.find_server(root)
+                break
+            time.sleep(0.2)
+        if not server:
+            print(f"[MindFusion] Server failed to start; see {log_path}", file=sys.stderr)
+            print(log_path.read_text(errors="replace")[-1500:], file=sys.stderr)
+            return 1
+        report(server, root, "Started")
+
+    if args.browser:
+        webbrowser.open(server["url"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

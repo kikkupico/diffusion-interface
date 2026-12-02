@@ -1,9 +1,19 @@
+import json
+import os
+import socket
+import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 
-from mindfusion.server import DiffusionEngine, StateStore, extract_inline_comments
+SKILL_DIR = Path(__file__).resolve().parent.parent / ".agents" / "skills" / "mindfusion"
+sys.path.insert(0, str(SKILL_DIR))
+
+from mindfusion import workspace as ws  # noqa: E402
+from mindfusion.server import DiffusionEngine, StateStore, create_server, extract_inline_comments  # noqa: E402
 
 
 class TestMindFusionStudio(unittest.TestCase):
@@ -203,6 +213,166 @@ class TestMindFusionStudio(unittest.TestCase):
         docs = self.store.get_snapshot()["documents"]
         self.assertEqual(len(docs), 2)  # the "hello" doc + the current blank one
         self.assertTrue(any(d["is_current"] for d in docs))
+
+
+class TestWorkspaces(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def repo(self, name: str) -> Path:
+        path = self.root / name
+        (path / "sub").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        return path
+
+    def run_script(self, script: str, *args: str, cwd: Path) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MINDFUSION_")}
+        return subprocess.run([sys.executable, str(SKILL_DIR / "scripts" / script), *args],
+                              cwd=cwd, env=env, capture_output=True, text=True, timeout=40)
+
+    def start(self, cwd: Path, root: Path, *args: str) -> dict:
+        res = self.run_script("start_server.py", "--no-browser", *args, cwd=cwd)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        info = ws.read_server_info(root)
+        self.addCleanup(self.stop, info["pid"])
+        return info
+
+    @staticmethod
+    def stop(pid: int) -> None:
+        try:
+            os.kill(pid, 15)
+        except ProcessLookupError:
+            return
+        time.sleep(0.3)
+
+    def test_documents_live_in_state_dir(self) -> None:
+        store = StateStore(self.root / ".mindfusion" / "state.json")
+        self.assertEqual(store.documents_dir, self.root / ".mindfusion" / "diffusions")
+        self.assertEqual(store.workspace, self.root)
+
+    def test_legacy_documents_are_kept_in_place(self) -> None:
+        legacy = self.root / "diffusions"
+        legacy.mkdir()
+        (legacy / "index.json").write_text(json.dumps({"active_doc_id": "x"}))
+        self.assertEqual(StateStore(self.root / ".mindfusion" / "state.json").documents_dir, legacy)
+
+    def test_unrelated_diffusions_folder_is_left_alone(self) -> None:
+        other = self.root / "diffusions"
+        other.mkdir()
+        (other / "index.json").write_text("[]")
+        store = StateStore(self.root / ".mindfusion" / "state.json")
+        self.assertEqual(store.documents_dir, self.root / ".mindfusion" / "diffusions")
+        self.assertEqual([p.name for p in other.iterdir()], ["index.json"])
+
+    def test_probe_rejects_other_servers(self) -> None:
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+        class Quiet(SimpleHTTPRequestHandler):
+            def log_message(self, *args: object) -> None:
+                pass
+
+        for server, expected in ((ThreadingHTTPServer(("127.0.0.1", 0), Quiet), False),
+                                 (create_server(port=0, workspace=self.root), True)):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            self.assertEqual(ws.probe(f"http://127.0.0.1:{server.server_address[1]}") is not None, expected)
+
+    def test_other_websites_cannot_use_the_api(self) -> None:
+        import http.client
+
+        server = create_server(port=0, workspace=self.root)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+        own = f"127.0.0.1:{port}"
+        js, bridge = {"Content-Type": "application/json"}, {ws.BRIDGE_HEADER: "1"}
+
+        def call(method: str, path: str, headers: dict) -> int:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request(method, path, body="{}" if method == "POST" else None, headers={"Host": own, **headers})
+            res = conn.getresponse()
+            self.assertIsNone(res.getheader("Access-Control-Allow-Origin"))
+            res.read()
+            conn.close()
+            return res.status
+
+        wait, new = "/api/agent/wait?timeout=0", "/api/doc/new"
+        for method, path, headers, expected in (
+            # the UI and the bridge
+            ("GET", "/", {"Sec-Fetch-Site": "cross-site"}, 200),  # following a link to the page
+            ("GET", "/api/state", {"Sec-Fetch-Site": "same-origin"}, 200),
+            ("GET", "/api/state", {"Host": f"localhost:{port}"}, 200),
+            ("GET", "/api/state", {"Host": f"192.168.1.5:{port}"}, 200),  # phone, with --lan
+            ("GET", "/api/state", {"Host": f"[::1]:{port}"}, 200),
+            ("POST", new, {**js, "Origin": f"http://{own}"}, 200),
+            ("POST", new, {"Content-Type": "application/json; charset=utf-8"}, 200),
+            ("GET", wait, bridge, 200),
+            # other websites
+            ("GET", "/api/state", {"Origin": "https://evil.example"}, 403),
+            ("GET", "/api/state", {"Origin": "http://127.0.0.1:1"}, 403),
+            ("GET", "/api/state", {"Origin": "null"}, 403),
+            ("GET", "/api/state", {"Sec-Fetch-Site": "cross-site"}, 403),
+            ("GET", "/api/state", {"Sec-Fetch-Site": "same-site"}, 403),
+            ("GET", "/api/state", {"Host": f"evil.example:{port}"}, 403),
+            ("GET", "/", {"Host": "evil.example"}, 403),
+            ("GET", "/api/state", {"Host": ""}, 403),
+            ("GET", wait, {}, 403),
+            ("POST", new, {**js, "Origin": "https://evil.example"}, 403),
+            ("POST", new, {"Content-Type": "text/plain"}, 415),
+            ("POST", new, {}, 415),
+            ("OPTIONS", new, {"Origin": "https://evil.example"}, 501),
+        ):
+            with self.subTest(method=method, path=path, headers=headers):
+                self.assertEqual(call(method, path, headers), expected)
+
+    def test_two_repos_run_side_by_side(self) -> None:
+        a, b = self.repo("a"), self.repo("b")
+        (a / "mindfusion").mkdir()  # must not shadow the skill's own package
+        (a / "mindfusion" / "__init__.py").write_text("raise RuntimeError('shadowed')")
+        (a / "json.py").write_text("raise RuntimeError('shadowed')")
+        info_a, info_b = self.start(a / "sub", a), self.start(b, b)
+        self.assertNotEqual(info_a["port"], info_b["port"])
+        self.assertEqual(info_a["host"], "127.0.0.1")
+        self.assertIn("Reusing", self.run_script("start_server.py", "--no-browser", cwd=a).stdout)
+        self.assertEqual(ws.read_server_info(a), info_a)
+
+        self.assertEqual(self.run_script("agent_bridge.py", "push", "--content", "<p>only in a</p>", cwd=a / "sub").returncode, 0)
+        self.assertIn("only in a", self.run_script("agent_bridge.py", "status", cwd=a).stdout)
+        self.assertNotIn("only in a", self.run_script("agent_bridge.py", "status", cwd=b).stdout)
+        self.assertTrue((a / ".mindfusion" / "diffusions").is_dir())
+
+        def git_status() -> str:
+            return subprocess.run(["git", "-C", str(b), "status", "--porcelain"], capture_output=True, text=True).stdout
+
+        self.assertEqual(git_status(), "?? .mindfusion/\n")  # git is left alone by default
+        self.run_script("start_server.py", "--no-browser", "--git-exclude", cwd=b)
+        self.assertEqual(git_status(), "")
+
+        self.stop(info_b["pid"])
+        self.assertEqual(self.start(b, b)["port"], info_b["port"])  # port is sticky
+
+    def test_second_server_for_a_workspace_is_refused(self) -> None:
+        a = self.repo("a")
+        self.start(a, a)
+        res = self.run_script("start_server.py", "--serve", "--workspace", str(a), cwd=a)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("already running", res.stderr)
+
+    def test_occupied_port_fails_and_bridge_reports_missing_server(self) -> None:
+        a = self.repo("a")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen()
+            res = self.run_script("start_server.py", "--no-browser", "--port", str(s.getsockname()[1]), cwd=a)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("already in use", res.stderr)
+        res = self.run_script("agent_bridge.py", "listen", cwd=a)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("No MindFusion server running", res.stderr)
 
 
 if __name__ == "__main__":
