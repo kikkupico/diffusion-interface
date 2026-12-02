@@ -1,0 +1,15 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "diffusion-interface",
+  "description": "Diffusion Interface: refine a page with your coding agent instead of chatting with it.",
+  "owner": { "name": "kikkupico" },
+  "plugins": [
+    {
+      "name": "diffusion-interface",
+      "description": "A diffusion-style interface to your agent: refine a single page in passes instead of chatting.",
+      "source": "./",
+      "category": "productivity",
+      "homepage": "https://kikkupico.github.io/diffusion-interface/"
+    }
+  ]
+}

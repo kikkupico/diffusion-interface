@@ -1,0 +1,11 @@
+{
+  "name": "diffusion-interface",
+  "version": "0.1.0",
+  "description": "A diffusion-style interface to your agent: refine a single page in passes (tap ✦, steer with // comments and hand edits, branch versions) instead of chatting.",
+  "author": { "name": "kikkupico" },
+  "homepage": "https://kikkupico.github.io/diffusion-interface/",
+  "repository": "https://github.com/kikkupico/diffusion-interface",
+  "license": "MIT",
+  "keywords": ["diffusion", "writing", "iteration", "ui", "skill"],
+  "skills": ["./.agents/skills/"]
+}

@@ -316,6 +316,11 @@
     <h2>One command.</h2>
     <p>Install with the <code>skills</code> CLI. It asks which agents to add it to (Claude Code, Codex, Gemini CLI, Antigravity and others):</p>
 <pre class="has-copy"><button class="copy" data-copy="npx skills add kikkupico/diffusion-interface">copy</button>npx skills add kikkupico/diffusion-interface</pre>
+    <p><strong>Claude Code</strong> can also install it as a plugin. Run these inside Claude Code, then restart it or run <code>/reload-plugins</code>:</p>
+<pre class="has-copy"><button class="copy" data-copy="/plugin marketplace add kikkupico/diffusion-interface
+/plugin install diffusion-interface@diffusion-interface">copy</button>/plugin marketplace add kikkupico/diffusion-interface
+/plugin install diffusion-interface@diffusion-interface</pre>
+    <p>On Claude Code 2.1.275 or later, one line does both: <code>/plugin install diffusion-interface --marketplace kikkupico/diffusion-interface</code>.</p>
     <p>No Node? Download just the skill folder. For Claude Code (for Antigravity, use <code>~/.gemini/config/skills</code> in both places):</p>
 <pre class="has-copy"><button class="copy" data-copy="mkdir -p ~/.claude/skills
 curl -sL https://github.com/kikkupico/diffusion-interface/archive/refs/heads/main.tar.gz \
@@ -336,7 +341,7 @@ ln -s "$PWD/diffusion-interface/.agents/skills/diffusion-interface" \
 diffusion-interface --open-browser">copy</button>pip install git+https://github.com/kikkupico/diffusion-interface
 diffusion-interface --open-browser</pre>
     <h3 style="margin-top:28px" id="updating">Updating</h3>
-    <p>Installed with <code>npx skills</code> or <code>curl</code>? Run the same command again. Cloned it? The skill is a link to your clone, so updating is a pull:</p>
+    <p>Claude Code plugin? Run <code>/plugin marketplace update diffusion-interface</code>, or turn on auto-update in <code>/plugin</code>. Installed with <code>npx skills</code> or <code>curl</code>? Run the same command again. Cloned it? The skill is a link to your clone, so updating is a pull:</p>
 <pre class="has-copy"><button class="copy" data-copy="cd diffusion-interface &amp;&amp; git pull">copy</button>cd diffusion-interface &amp;&amp; git pull</pre>
     <ul class="update-list">
       <li><strong>UI changes:</strong> reload the page. The server reads the UI fresh on every request.</li>

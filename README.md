@@ -59,6 +59,17 @@ asks which agents to install it for (Claude Code, Codex, Gemini CLI, Antigravity
 npx skills add kikkupico/diffusion-interface
 ```
 
+**Claude Code** can also install it as a plugin. Run these inside Claude Code:
+
+```
+/plugin marketplace add kikkupico/diffusion-interface
+/plugin install diffusion-interface@diffusion-interface
+```
+
+On Claude Code 2.1.275 or later, one line does both:
+`/plugin install diffusion-interface --marketplace kikkupico/diffusion-interface`.
+Restart Claude Code (or run `/reload-plugins`) to load it.
+
 No Node? Download just the skill folder. For Claude Code:
 
 ```bash
@@ -93,7 +104,9 @@ It then uses a headless fallback (see [Who writes](#who-writes)).
 
 ### Updating
 
-If you installed with `npx skills` or `curl`, run the same command again. If you cloned it, the
+If you installed the Claude Code plugin, run `/plugin marketplace update diffusion-interface`
+(or turn on auto-update for it in `/plugin`). If you installed with `npx skills` or `curl`, run the
+same command again. If you cloned it, the
 skill is a link to your clone, so updating is a pull:
 
 ```bash
