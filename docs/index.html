@@ -313,19 +313,30 @@
   <!-- INSTALL -->
   <section class="cell white install" id="install">
     <p class="kicker">Install</p>
-    <h2>Two commands.</h2>
-    <p>Clone the repo and link the skill into your agent's skills folder. For Claude Code:</p>
+    <h2>One command.</h2>
+    <p>Install with the <code>skills</code> CLI. It asks which agents to add it to (Claude Code, Codex, Gemini CLI, Antigravity and others):</p>
+<pre class="has-copy"><button class="copy" data-copy="npx skills add kikkupico/diffusion-interface">copy</button>npx skills add kikkupico/diffusion-interface</pre>
+    <p>No Node? Download just the skill folder. For Claude Code (for Antigravity, use <code>~/.gemini/config/skills</code> in both places):</p>
+<pre class="has-copy"><button class="copy" data-copy="mkdir -p ~/.claude/skills
+curl -sL https://github.com/kikkupico/diffusion-interface/archive/refs/heads/main.tar.gz \
+  | tar -xz -C ~/.claude/skills --strip-components=3 \
+      diffusion-interface-main/.agents/skills/diffusion-interface">copy</button>mkdir -p ~/.claude/skills
+curl -sL https://github.com/kikkupico/diffusion-interface/archive/refs/heads/main.tar.gz \
+  | tar -xz -C ~/.claude/skills --strip-components=3 \
+      diffusion-interface-main/.agents/skills/diffusion-interface</pre>
+    <p>Or clone the repo and link the skill, so <code>git pull</code> updates it:</p>
 <pre class="has-copy"><button class="copy" data-copy="git clone https://github.com/kikkupico/diffusion-interface
-ln -s &quot;$PWD/diffusion-interface/.agents/skills/diffusion-interface&quot; ~/.claude/skills/diffusion-interface">copy</button>git clone https://github.com/kikkupico/diffusion-interface
+ln -s &quot;$PWD/diffusion-interface/.agents/skills/diffusion-interface&quot; \
+      ~/.claude/skills/diffusion-interface">copy</button>git clone https://github.com/kikkupico/diffusion-interface
 ln -s "$PWD/diffusion-interface/.agents/skills/diffusion-interface" \
       ~/.claude/skills/diffusion-interface</pre>
-    <p>Codex, Gemini CLI, Antigravity and other agents work too: put the same folder wherever they load skills from (for Antigravity that's <code>~/.gemini/config/skills/</code>), or point them at <code>SKILL.md</code>. Any harness that can run a background command and wake when it exits will do.</p>
+    <p>For other agents, put the skill folder wherever they load skills from, or point them at <code>SKILL.md</code>. Any harness that can run a background command and wake when it exits will do.</p>
     <p>No agent session? Run the server alone and it uses a headless CLI (<code>claude -p</code>, <code>codex exec</code>, <code>gemini -p</code>) or an API key:</p>
 <pre class="has-copy"><button class="copy" data-copy="pip install git+https://github.com/kikkupico/diffusion-interface
 diffusion-interface --open-browser">copy</button>pip install git+https://github.com/kikkupico/diffusion-interface
 diffusion-interface --open-browser</pre>
     <h3 style="margin-top:28px" id="updating">Updating</h3>
-    <p>The skill is a link to your clone, so updating is a pull:</p>
+    <p>Installed with <code>npx skills</code> or <code>curl</code>? Run the same command again. Cloned it? The skill is a link to your clone, so updating is a pull:</p>
 <pre class="has-copy"><button class="copy" data-copy="cd diffusion-interface &amp;&amp; git pull">copy</button>cd diffusion-interface &amp;&amp; git pull</pre>
     <ul class="update-list">
       <li><strong>UI changes:</strong> reload the page. The server reads the UI fresh on every request.</li>

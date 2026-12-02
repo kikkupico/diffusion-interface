@@ -52,18 +52,30 @@ Documents are plain folders of HTML versions plus a `tree.json`.
 
 ## Quickstart
 
-Clone it and link the skill into your agent. For Claude Code:
+The quickest way to install is with the [`skills`](https://www.npmjs.com/package/skills) CLI, which
+asks which agents to install it for (Claude Code, Codex, Gemini CLI, Antigravity and others):
+
+```bash
+npx skills add kikkupico/diffusion-interface
+```
+
+No Node? Download just the skill folder. For Claude Code:
+
+```bash
+mkdir -p ~/.claude/skills
+curl -sL https://github.com/kikkupico/diffusion-interface/archive/refs/heads/main.tar.gz \
+  | tar -xz -C ~/.claude/skills --strip-components=3 \
+      diffusion-interface-main/.agents/skills/diffusion-interface
+```
+
+For Antigravity (`agy`), use `~/.gemini/config/skills` in both places instead.
+
+Or clone it and link the skill, so that `git pull` updates it:
 
 ```bash
 git clone https://github.com/kikkupico/diffusion-interface
 ln -s "$PWD/diffusion-interface/.agents/skills/diffusion-interface" ~/.claude/skills/diffusion-interface
-```
-
-For Antigravity (`agy`), link it into its global config folder instead:
-
-```bash
-mkdir -p ~/.gemini/config/skills
-ln -s "$PWD/diffusion-interface/.agents/skills/diffusion-interface" ~/.gemini/config/skills/diffusion-interface
+# Antigravity: mkdir -p ~/.gemini/config/skills, then link into ~/.gemini/config/skills/diffusion-interface
 ```
 
 Then, in any project, ask your agent: *"open the diffusion interface"*. It starts the server,
@@ -81,7 +93,8 @@ It then uses a headless fallback (see [Who writes](#who-writes)).
 
 ### Updating
 
-The skill is a link to your clone, so updating is a pull:
+If you installed with `npx skills` or `curl`, run the same command again. If you cloned it, the
+skill is a link to your clone, so updating is a pull:
 
 ```bash
 cd diffusion-interface && git pull
