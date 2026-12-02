@@ -179,6 +179,9 @@
     line-height: 1.55; position: relative;
   }
   pre.has-copy { padding-top: 40px; }
+  .update-list { padding-left: 20px; margin: 0 0 14px; }
+  .update-list li { margin-bottom: 8px; }
+  .install code { overflow-wrap: anywhere; }
   .copy {
     position: absolute; top: 8px; right: 8px; background: var(--yellow); color: var(--ink); border: 0; font-weight: 800;
     font-size: 12px; padding: 4px 8px; cursor: pointer; font-family: var(--sans);
@@ -322,6 +325,15 @@ ln -s "$PWD/diffusion-interface/.agents/skills/diffusion-interface" \
 <pre class="has-copy"><button class="copy" data-copy="pip install git+https://github.com/kikkupico/diffusion-interface
 diffusion-interface --open-browser">copy</button>pip install git+https://github.com/kikkupico/diffusion-interface
 diffusion-interface --open-browser</pre>
+    <h3 style="margin-top:28px" id="updating">Updating</h3>
+    <p>The skill is a link to your clone, so updating is a pull:</p>
+<pre class="has-copy"><button class="copy" data-copy="cd diffusion-interface &amp;&amp; git pull">copy</button>cd diffusion-interface &amp;&amp; git pull</pre>
+    <ul class="update-list">
+      <li><strong>UI changes:</strong> reload the page. The server reads the UI fresh on every request.</li>
+      <li><strong>Server changes</strong> (Python files): restart the server. Its PID is in <code>.diffusion-interface/server.json</code>; kill it and ask your agent to open the interface again. The port stays the same.</li>
+      <li><strong>SKILL.md changes:</strong> start a new agent session so it reads the new instructions.</li>
+    </ul>
+    <p style="margin:0">Installed with pip? Run <code>pip install -U git+https://github.com/kikkupico/diffusion-interface</code> and restart the server.</p>
   </section>
   <div class="install-side">
     <div class="cell red" style="display:flex;flex-direction:column;justify-content:flex-end">

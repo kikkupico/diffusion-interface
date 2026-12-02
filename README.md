@@ -72,6 +72,28 @@ diffusion-interface --open-browser
 
 It then uses a headless fallback (see [Who writes](#who-writes)).
 
+### Updating
+
+The skill is a link to your clone, so updating is a pull:
+
+```bash
+cd diffusion-interface && git pull
+```
+
+What happens next depends on what changed:
+
+- **UI changes:** reload the page. The server reads the UI fresh on every request.
+- **Server or bridge changes** (Python files): restart the project's server. Its PID is in
+  `<project>/.diffusion-interface/server.json`:
+  ```bash
+  kill $(python3 -c "import json;print(json.load(open('.diffusion-interface/server.json'))['pid'])")
+  ```
+  Then ask your agent to open the diffusion interface again. It keeps the same port.
+- **SKILL.md changes:** start a new agent session so it reads the new instructions.
+
+If you installed with pip, run `pip install -U git+https://github.com/kikkupico/diffusion-interface`
+and restart the server.
+
 ## Using it
 
 | Do this | How |
