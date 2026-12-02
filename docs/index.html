@@ -122,7 +122,6 @@
   .page ins { background: rgba(46, 204, 113, .22); color: #7be3a5; text-decoration: none; border-radius: 2px; }
   .page del { background: rgba(214, 39, 24, .25); color: #ff8a80; border-radius: 2px; }
   .page.diff { white-space: pre-wrap; font-size: 14px; }
-  .page.writing { filter: blur(1.6px); opacity: .55; transition: filter .3s, opacity .3s; }
   .noise { color: #6b6b75; }
   .toast {
     position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: #f2f2f4; color: #111;
@@ -458,7 +457,7 @@ diffusion-interface --open-browser</pre>
     node.html + node.comments.map(c => `<div class="line"><span class="cmt">// ${esc(c)}</span></div>`).join("");
 
   function render() {
-    page.classList.remove("diff", "writing");
+    page.classList.remove("diff");
     if (diffOn && active.parent) renderDiff(); else { diffOn = false; page.innerHTML = htmlOf(active); }
     $("diffBtn").classList.toggle("on", diffOn);
     $("diffBtn").setAttribute("aria-pressed", diffOn);
@@ -502,6 +501,31 @@ diffusion-interface --open-browser</pre>
     })(start);
   }
 
+  // While "the agent writes", the current page dissolves into flickering noise.
+  let stopNoise = () => {};
+  function startNoise() {
+    if (reduce) return () => {};
+    const walker = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+    const items = [];
+    while (walker.nextNode()) { const t = walker.currentNode; if (t.nodeValue.trim()) items.push([t, t.nodeValue, Array.from(t.nodeValue, () => Math.random())]); }
+    const start = performance.now();
+    let raf = 0, last = 0, live = true;
+    (function frame(now) {
+      if (!live) return;
+      if (now - last >= 50) {
+        last = now;
+        const t = now - start, level = Math.min(1, t / 1400) * (0.78 + 0.08 * Math.sin(t / 700));
+        for (const [node, v, seeds] of items) {
+          let out = "";
+          for (let k = 0; k < v.length; k++) out += v[k] === " " || seeds[k] >= level ? v[k] : GLYPHS[(Math.random() * GLYPHS.length) | 0];
+          node.nodeValue = out;
+        }
+      }
+      raf = requestAnimationFrame(frame);
+    })(start);
+    return () => { live = false; cancelAnimationFrame(raf); items.forEach(([n, v]) => n.nodeValue = v); };
+  }
+
   function toast(msg, ms = 1400) {
     const t = $("toast"); t.textContent = msg; t.classList.add("show");
     clearTimeout(t._h); if (ms) t._h = setTimeout(() => t.classList.remove("show"), ms);
@@ -513,10 +537,10 @@ diffusion-interface --open-browser</pre>
     const comments = reroll ? fromNode.parentComments || [] : [...fromNode.comments];
     busy = true; diffOn = false; closeMenu();
     go.classList.add("busy"); go.setAttribute("aria-label", "Cancel");
-    page.classList.add("writing");
+    stopNoise = startNoise();
     toast("Sent to agent…", 0);
     timers.push(setTimeout(() => toast("Agent is writing…", 0), 500));
-    timers.push(setTimeout(() => {
+    timers.push(setTimeout(() => {  // the scripted "agent" answers after 2.4s
       const html = nextPass(parent, comments, reroll);
       const n = counter++;
       const label = comments.length ? `${comments.length} comment${comments.length > 1 ? "s" : ""}` : (reroll ? "Another take" : "Refined");
@@ -524,15 +548,17 @@ diffusion-interface --open-browser</pre>
       if (parent === fromNode) fromNode.comments = parent.id === "v0" ? fromNode.comments : [];
       nodes.push(node);
       active = node;
-      page.classList.remove("writing");
+      stopNoise();
       $("toast").classList.remove("show");
       render();  // menu, chips and title for the new version (busy keeps the chips disabled)
       reveal(html, () => { busy = false; go.classList.remove("busy"); go.setAttribute("aria-label", "Diffuse"); render(); });
-    }, 1500));
+    }, 2400));
   }
   function cancel() {
     timers.forEach(clearTimeout); timers = [];
+    stopNoise();
     busy = false; go.classList.remove("busy"); toast("Cancelled"); render();
+    reveal(htmlOf(active), () => {});  // the old page settles back out of the noise
   }
 
   // ---------------------------------------------------------------- diff

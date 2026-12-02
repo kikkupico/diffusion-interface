@@ -27,8 +27,6 @@
       --danger-bg: #fef2f2;
       --ins-bg: rgba(16, 185, 129, 0.16);
       --del-bg: rgba(239, 68, 68, 0.13);
-      --grain-opacity: 0.16;
-      --sweep: rgba(255, 255, 255, 0.7);
       --font: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
       --mono: "SF Mono", "JetBrains Mono", Menlo, monospace;
     }
@@ -52,8 +50,6 @@
         --danger-bg: rgba(239, 68, 68, 0.12);
         --ins-bg: rgba(16, 185, 129, 0.22);
         --del-bg: rgba(239, 68, 68, 0.2);
-        --grain-opacity: 0.22;
-        --sweep: rgba(255, 255, 255, 0.07);
       }
     }
 
@@ -272,47 +268,13 @@
       overflow-wrap: break-word;
       transition: opacity 0.2s;
     }
-    /* While diffusing, the page itself looks like it's being re-noised: text breathes in and out
-       of focus under a drifting grain layer and a soft sweep. On completion the text itself "denoises" into place (see denoiseReveal). */
-    #notepad.busy { opacity: 0.55; cursor: progress; animation: mf-breathe 2.4s ease-in-out infinite; }
-    @keyframes mf-breathe {
-      0%, 100% { filter: blur(0); }
-      50% { filter: blur(1.6px); }
-    }
-    .editor-wrap.busy::before,
-    .editor-wrap.busy::after {
-      content: "";
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      z-index: 1;
-    }
-    .editor-wrap.busy::before {
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0.9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-      opacity: var(--grain-opacity);
-      animation: mf-grain 0.9s steps(6) infinite;
-    }
-    .editor-wrap.busy::after {
-      background: linear-gradient(105deg, transparent 35%, var(--sweep) 50%, transparent 65%);
-      background-size: 260% 100%;
-      animation: mf-sweep 1.8s linear infinite;
-    }
-    @keyframes mf-grain {
-      0% { background-position: 0 0; }
-      20% { background-position: -40px 25px; }
-      40% { background-position: 30px -50px; }
-      60% { background-position: -65px -15px; }
-      80% { background-position: 50px 60px; }
-      100% { background-position: 0 0; }
-    }
-    @keyframes mf-sweep {
-      from { background-position: 130% 0; }
-      to { background-position: -130% 0; }
-    }
+    /* While diffusing, the page's own text dissolves into flickering noise; when the new version lands
+       it settles out of the noise character by character (see the "noise" section in the script). */
+    #notepad.busy { cursor: progress; }
     #notepad.denoising { animation: mf-settle 1.3s ease-out; caret-color: transparent; }
     @keyframes mf-settle { from { opacity: 0.6; } to { opacity: 1; } }
     @media (prefers-reduced-motion: reduce) {
-      #notepad.busy, #notepad.denoising, .editor-wrap.busy::before, .editor-wrap.busy::after { animation: none; }
+      #notepad.denoising { animation: none; }
     }
     #notepad:empty::before {
       content: attr(data-placeholder);
@@ -690,35 +652,30 @@
 
     // ---------------------------------------------------------------- editor content
     function setNotepadContent(raw, nodeId) {
-      finishDenoise();
+      stopFx();
       const val = (raw || "").trim();
       lastLoadedNodeId = nodeId;
       lastLoadedContent = val;
       notepad.innerHTML = !val ? "" : isHtmlString(val) ? sanitizeHtml(val) : textToHtml(val);
       refreshHighlights();
+      if (notepad.classList.contains("busy")) startNoise();
     }
 
-    // ---------------------------------------------------------------- "denoising" reveal
-    // When a pass lands, the visible text starts as noise and each character settles into place.
-    // Only text nodes change (same lengths), so the DOM, caret offsets and saved HTML are untouched,
-    // and any click or keystroke finishes it instantly.
+    // ---------------------------------------------------------------- noise
+    // While a pass runs, the page's text dissolves into flickering noise; when the new version lands
+    // it settles out of the noise character by character (and on cancel/error the old text settles
+    // back). Only text node values change, always with the same lengths, so the DOM, caret offsets
+    // and saved HTML are never affected: realHtml() reads the true text, and any click or keystroke
+    // ends a reveal at once. Long pages only animate what's on screen.
     const NOISE = "░▒▓▚▞▖▗▘▝abcdefghijklmnopqrstuvwxyz";
-    let denoise = null;
-    function finishDenoise() {
-      if (!denoise) return;
-      const d = denoise;
-      denoise = null;
-      cancelAnimationFrame(d.raf);
-      d.items.forEach(([t, v]) => { t.nodeValue = v; });
-      notepad.classList.remove("denoising");
-      refreshHighlights();
-    }
-    function denoiseReveal() {
-      finishDenoise();
-      if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const keepChar = (c) => /\s/.test(c) || (c >= "\ud800" && c <= "\udfff"); // spaces, emoji halves
+    let fx = null; // { mode: "noise" | "reveal", items: [[textNode, realValue, seeds]], raf, start, last }
+
+    function visibleTextItems() {
       const view = notepad.getBoundingClientRect();
       const items = [];
-      let budget = 6000; // characters; long pages only animate what's on screen
+      let budget = 6000;
       const walker = document.createTreeWalker(notepad, NodeFilter.SHOW_TEXT);
       while (walker.nextNode() && budget > 0) {
         const t = walker.currentNode;
@@ -728,34 +685,82 @@
         items.push([t, t.nodeValue, Array.from(t.nodeValue, () => Math.random())]);
         budget -= t.nodeValue.length;
       }
-      if (!items.length) return;
-      const keep = (c) => /\s/.test(c) || (c >= "\ud800" && c <= "\udfff"); // spaces, emoji halves
-      const start = performance.now(), duration = 1300;
-      denoise = { items, raf: 0 };
-      notepad.classList.add("denoising");
-      const frame = (now) => {
-        if (!denoise) return;
-        const p = Math.min(1, (now - start) / duration);
-        for (const [t, v, seeds] of items) {
-          let out = "";
-          for (let k = 0; k < v.length; k++) {
-            const c = v[k];
-            out += keep(c) || seeds[k] < p * 1.15 - 0.05 ? c : NOISE[(Math.random() * NOISE.length) | 0];
-          }
-          t.nodeValue = out;
+      return items;
+    }
+    function scramble(items, isNoisy) {
+      for (const [t, v, seeds] of items) {
+        let out = "";
+        for (let k = 0; k < v.length; k++) {
+          const c = v[k];
+          out += keepChar(c) || !isNoisy(seeds[k]) ? c : NOISE[(Math.random() * NOISE.length) | 0];
         }
-        if (p < 1) denoise.raf = requestAnimationFrame(frame);
-        else finishDenoise();
+        t.nodeValue = out;
+      }
+    }
+    function stopFx() {
+      if (!fx) return;
+      const d = fx;
+      fx = null;
+      cancelAnimationFrame(d.raf);
+      d.items.forEach(([t, v]) => { t.nodeValue = v; });
+      notepad.classList.remove("denoising");
+      refreshHighlights();
+    }
+    function finishReveal() { if (fx && fx.mode === "reveal") stopFx(); }
+    function realHtml() {
+      if (!fx) return notepad.innerHTML;
+      const shown = fx.items.map(([t]) => t.nodeValue);
+      fx.items.forEach(([t, v]) => { t.nodeValue = v; });
+      const html = notepad.innerHTML;
+      fx.items.forEach(([t], i) => { t.nodeValue = shown[i]; });
+      return html;
+    }
+
+    // Dissolve the current page into noise and keep it flickering until stopped.
+    function startNoise() {
+      if (fx && fx.mode === "noise") return;
+      stopFx();
+      if (reducedMotion()) return;
+      const items = visibleTextItems();
+      if (!items.length) return;
+      fx = { mode: "noise", items, start: performance.now(), last: 0, raf: 0 };
+      const frame = (now) => {
+        if (!fx || fx.mode !== "noise") return;
+        if (now - fx.last >= 50) { // ~20 fps: lively, but cheap during long passes
+          fx.last = now;
+          const t = now - fx.start;
+          const level = Math.min(1, t / 1400) * (0.78 + 0.08 * Math.sin(t / 700));
+          scramble(items, (seed) => seed < level);
+        }
+        fx.raf = requestAnimationFrame(frame);
       };
-      denoise.raf = requestAnimationFrame(frame);
+      fx.raf = requestAnimationFrame(frame);
+    }
+
+    // Settle the page's current text out of noise.
+    function reveal() {
+      stopFx();
+      if (reducedMotion()) return;
+      const items = visibleTextItems();
+      if (!items.length) return;
+      fx = { mode: "reveal", items, start: performance.now(), raf: 0 };
+      notepad.classList.add("denoising");
+      const duration = 1300;
+      const frame = (now) => {
+        if (!fx || fx.mode !== "reveal") return;
+        const p = Math.min(1, (now - fx.start) / duration);
+        scramble(items, (seed) => seed >= p * 1.15 - 0.05);
+        if (p < 1) fx.raf = requestAnimationFrame(frame);
+        else stopFx();
+      };
+      fx.raf = requestAnimationFrame(frame);
     }
     ["pointerdown", "keydown", "beforeinput", "paste", "focus"].forEach(ev =>
-      notepad.addEventListener(ev, finishDenoise, true));
+      notepad.addEventListener(ev, finishReveal, true));
 
     function getNotepadHtml() {
-      finishDenoise(); // never read (or save) text mid-scramble
       if (notepad.innerText.trim() === "" && !notepad.querySelector("img, hr, table")) return "";
-      return notepad.innerHTML.trim();
+      return realHtml().trim(); // the true text, even mid-animation
     }
 
     // ---------------------------------------------------------------- autosave
@@ -987,8 +992,11 @@
       diffuseBtn.setAttribute("aria-label", busy ? "Cancel diffusion" : "Diffuse");
       $("progressBar").classList.toggle("active", busy);
       notepad.contentEditable = busy ? "false" : "true";
+      const wasBusy = notepad.classList.contains("busy");
       notepad.classList.toggle("busy", busy);
       $("editorWrap").classList.toggle("busy", busy);
+      if (busy) startNoise();
+      else if (wasBusy && fx && fx.mode === "noise") reveal(); // cancelled or failed: the old text settles back
       if (busy) {
         if (!busySince) busySince = Date.now();
         busyLabel = label || busyLabel || "Diffusing…";
@@ -1422,7 +1430,7 @@
           else if (done?.status === "cancelled") toast("Diffusion cancelled");
           else if (done?.status === "completed" && node) {
             dirty = false;
-            denoiseReveal();
+            reveal();
             toast(`v${node.version_num} ready`);
           }
         }
