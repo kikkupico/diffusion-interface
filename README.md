@@ -6,7 +6,9 @@
 
 **A diffusion-style interface to LLM agents. You refine a page in passes instead of chatting about it.**
 
-![Rough notes with a // comment on the left, the agent's first pass on the right](docs/before-after.png)
+![Rough notes with a // comment are diffused into a finished page, then a comment adds a risks section](docs/demo.gif)
+
+<sub>Recorded from the scripted [demo](https://kikkupico.github.io/diffusion-interface/); in the real thing your own agent writes each pass.</sub>
 
 Chat makes you talk *about* the thing you want. The real work gets buried in a scrolling
 transcript, and every change means describing it in a new message. This drops the conversation.
