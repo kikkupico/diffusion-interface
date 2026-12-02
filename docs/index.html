@@ -319,7 +319,7 @@
 ln -s &quot;$PWD/diffusion-interface/.agents/skills/diffusion-interface&quot; ~/.claude/skills/diffusion-interface">copy</button>git clone https://github.com/kikkupico/diffusion-interface
 ln -s "$PWD/diffusion-interface/.agents/skills/diffusion-interface" \
       ~/.claude/skills/diffusion-interface</pre>
-    <p>Codex, Gemini CLI, Antigravity and other agents work too: put the same folder wherever they load skills from, or point them at <code>SKILL.md</code>. Any harness that can run a background command and wake when it exits will do.</p>
+    <p>Codex, Gemini CLI, Antigravity and other agents work too: put the same folder wherever they load skills from (for Antigravity that's <code>~/.gemini/config/skills/</code>), or point them at <code>SKILL.md</code>. Any harness that can run a background command and wake when it exits will do.</p>
     <p>No agent session? Run the server alone and it uses a headless CLI (<code>claude -p</code>, <code>codex exec</code>, <code>gemini -p</code>) or an API key:</p>
 <pre class="has-copy"><button class="copy" data-copy="pip install git+https://github.com/kikkupico/diffusion-interface
 diffusion-interface --open-browser">copy</button>pip install git+https://github.com/kikkupico/diffusion-interface

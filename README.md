@@ -59,6 +59,13 @@ git clone https://github.com/kikkupico/diffusion-interface
 ln -s "$PWD/diffusion-interface/.agents/skills/diffusion-interface" ~/.claude/skills/diffusion-interface
 ```
 
+For Antigravity (`agy`), link it into its global config folder instead:
+
+```bash
+mkdir -p ~/.gemini/config/skills
+ln -s "$PWD/diffusion-interface/.agents/skills/diffusion-interface" ~/.gemini/config/skills/diffusion-interface
+```
+
 Then, in any project, ask your agent: *"open the diffusion interface"*. It starts the server,
 opens the page and starts listening. For other agents, put the same folder wherever they load
 skills from, or just point them at `SKILL.md`.
