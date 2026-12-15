@@ -2,9 +2,10 @@
 name: diffusion-interface
 description: >-
   A diffusion-style interface to you (the agent): instead of chatting, the user
-  works on a single page in a local web UI and taps ✦ to have you refine the
-  whole page in one pass, steering the next pass with `//` comments and hand
-  edits, and keeping every pass in a branching version tree. Use this skill when
+  works on a single page in a local web UI (or in Emacs, as Org or Markdown)
+  and taps ✦ to have you refine the whole page in one pass, steering the next
+  pass with `//` comments and hand edits, and keeping every pass in a branching
+  version tree. Use this skill when
   the user asks for the diffusion interface, wants to iterate on a document,
   plan, spec, essay or notes visually or on their phone rather than in chat,
   wants to turn rough notes into a polished page over several passes, or wants
@@ -38,6 +39,18 @@ bash <skill-dir>/scripts/start_server.sh
   the **URL**, the **workspace**, and a **Bridge** command that works from any directory.
 - The port is the one last used here, else the first free one from 8765. `--port N` forces one.
 - `--workspace PATH` picks another project. `--no-browser` skips opening the page.
+- `--ui emacs` opens the page in Emacs instead of the browser: in the user's running Emacs through
+  `emacsclient` if it has a server, else in a new Emacs. The page is edited as Org by default;
+  `--emacs-format markdown` edits it as Markdown. Both need `pandoc`. Use it when the user asks for
+  Emacs, Org or Markdown, or has set `DIFFUSION_INTERFACE_UI=emacs` (and
+  `DIFFUSION_INTERFACE_EMACS_FORMAT`). If Emacs can't be opened, the script prints an expression to
+  paste into `M-:`; pass it on.
+- Add `--emacs-terminal` (or `DIFFUSION_INTERFACE_EMACS_TERMINAL=1`) when the user wants Emacs in the
+  terminal: inside tmux it opens `emacs -nw` in a new pane split above yours (`--tmux-split
+  below|left|right` puts it elsewhere). Outside tmux it prints
+  the command for the user to run in a terminal of their own; pass it on, and don't run it
+  yourself, since it would take over your terminal. The server still stores HTML, so Steps 3 and 4 are unchanged:
+  keep writing HTML fragments.
 - `--restart` stops this workspace's running server first and starts a fresh one on the same port,
   keeping the documents. Use it when the user asks to restart, after the skill was updated, or to
   change `--port`/`--lan` on a running server. Restart the listener (Step 3) afterwards.
@@ -64,6 +77,15 @@ phone on the same network can use `http://<this-machine-ip>:<port>`. Then explai
 - **Explore** with the **v‹n›** menu: jump between versions, branch from any of them, and
   compare a version with its parent (**±**).
 - **Cancel** a running diffusion by tapping the spinning button.
+
+If the page was opened in Emacs (`--ui emacs`), explain the Emacs workflow instead:
+
+- **Write** rough notes in the `*diffusion*` buffer (Org, or Markdown), then press `C-c C-c` for ✦.
+  `C-x C-s` saves hand edits.
+- **Steer** with `//` lines, or select text and press `C-c _ ;` to comment on it.
+- **Explore** with `C-c _ t`, the version tree: RET opens a version, `=` diffs it with its parent,
+  `r` gives another take. `C-c _ k` cancels a running pass; `C-h m` lists every key.
+- In Org, `C-c C-c` keeps its Org meaning inside tables, lists and source blocks.
 
 ## Step 3: Listen for diffusion requests
 

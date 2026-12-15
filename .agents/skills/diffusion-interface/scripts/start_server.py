@@ -7,15 +7,18 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import webbrowser
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+EMACS_DIR = SCRIPT_DIR.parent / "emacs"
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 from diffusion_interface import workspace as ws  # noqa: E402
@@ -26,6 +29,96 @@ def report(server: dict, root: Path, verb: str) -> None:
     print(f"[Diffusion Interface] {verb} server (PID {server.get('pid')}) at {server['url']}")
     print(f"[Diffusion Interface] Workspace: {root}")
     print(f"[Diffusion Interface] Bridge: {bridge}")
+
+
+def _lisp_string(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def emacs_expr(url: str, fmt: str) -> str:
+    """Elisp that loads this skill's diffusion.el (always this copy, even over an older one) and opens the page."""
+    return (
+        f"(progn (load {_lisp_string(str(EMACS_DIR / 'diffusion'))} nil t)"
+        f" (setq diffusion-format (quote {fmt}))"
+        f" (diffusion {_lisp_string(url)})"
+        " (select-frame-set-input-focus (selected-frame)))"
+    )
+
+
+def _emacs_binary() -> str | None:
+    found = shutil.which("emacs")
+    if found:
+        return found
+    mac_app = Path("/Applications/Emacs.app/Contents/MacOS/Emacs")
+    return str(mac_app) if mac_app.exists() else None
+
+
+def open_emacs(url: str, fmt: str) -> bool:
+    """Open the page in Emacs: in a running Emacs through emacsclient if there is one, else in a new Emacs."""
+    expr = emacs_expr(url, fmt)
+    client = shutil.which("emacsclient")
+    if client:
+        try:
+            probe = subprocess.run(
+                [client, "-e", "(let (g) (dolist (f (frame-list)) (when (display-graphic-p f) (setq g t))) g)"],
+                capture_output=True, text=True, timeout=5)
+            if probe.returncode == 0:  # an Emacs server is running
+                # A daemon with no graphical frame gets one (-c); otherwise use the frame the user is in.
+                cmd = [client, "-n"] + ([] if probe.stdout.strip() == "t" else ["-c"]) + ["-e", expr]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                if res.returncode == 0:
+                    print(f"[Diffusion Interface] Opened in Emacs (running server), editing as {fmt}")
+                    return True
+                print(f"[Diffusion Interface] emacsclient failed: {(res.stderr or res.stdout).strip()}", file=sys.stderr)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    emacs = _emacs_binary()
+    if emacs:
+        with tempfile.TemporaryFile() as err_file:
+            child = subprocess.Popen([emacs, "--eval", expr], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=err_file, start_new_session=True)
+            try:
+                child.wait(timeout=3)  # a terminal-only Emacs with no tty, or no display, exits at once
+            except subprocess.TimeoutExpired:
+                print(f"[Diffusion Interface] Opened in a new Emacs, editing as {fmt}")
+                return True
+            err_file.seek(0)
+            err = err_file.read().decode(errors="replace").strip()
+        if child.returncode == 0:
+            return True
+        print(f"[Diffusion Interface] Emacs exited: {err[-300:]}", file=sys.stderr)
+    print("[Diffusion Interface] Couldn't open Emacs. In Emacs, run M-: and paste:", file=sys.stderr)
+    print(f"  {expr}", file=sys.stderr)
+    return False
+
+
+TMUX_SPLITS = {"above": ["-v", "-b"], "below": ["-v"], "left": ["-h", "-b"], "right": ["-h"]}
+
+
+def open_emacs_terminal(url: str, fmt: str, split: str = "above") -> bool:
+    """Open the page in a terminal Emacs (emacs -nw): in a new tmux pane split from this one when run inside tmux."""
+    emacs = _emacs_binary()
+    if not emacs:
+        print("[Diffusion Interface] Emacs isn't installed (no emacs on PATH).", file=sys.stderr)
+        return False
+    cmd = shlex.join([emacs, "-nw", "--eval", emacs_expr(url, fmt)])
+    tmux = shutil.which("tmux")
+    if tmux and os.environ.get("TMUX"):
+        target = ["-t", os.environ["TMUX_PANE"]] if os.environ.get("TMUX_PANE") else []
+        res = subprocess.run([tmux, "split-window", *TMUX_SPLITS[split], *target, "-c", os.getcwd(), cmd],
+                             capture_output=True, text=True, timeout=15)
+        if res.returncode == 0:
+            print(f"[Diffusion Interface] Opened terminal Emacs in a new tmux pane {split} this one, editing as {fmt}"
+                  if split in ("above", "below") else
+                  f"[Diffusion Interface] Opened terminal Emacs in a new tmux pane to the {split}, editing as {fmt}")
+            return True
+        print(f"[Diffusion Interface] tmux split-window failed: {res.stderr.strip()}", file=sys.stderr)
+    else:
+        print("[Diffusion Interface] Not running inside tmux, so terminal Emacs can't be opened in a pane.",
+              file=sys.stderr)
+    print("[Diffusion Interface] Run this in a terminal to open the page in terminal Emacs:", file=sys.stderr)
+    print(f"  {cmd}", file=sys.stderr)
+    return False
 
 
 def stop(server: dict, root: Path) -> bool:
@@ -68,8 +161,21 @@ def main() -> int:
     parser.add_argument("--git-exclude", action="store_true", help="Add .diffusion-interface/ to the repo's .git/info/exclude")
     parser.add_argument("--restart", action="store_true",
                         help="Stop this workspace's running server first, e.g. to load updated code or change --port/--lan")
-    parser.add_argument("--open-browser", dest="browser", action="store_true", default=True)
-    parser.add_argument("--no-browser", dest="browser", action="store_false")
+    parser.add_argument("--ui", choices=("browser", "emacs"), default=os.environ.get("DIFFUSION_INTERFACE_UI", "browser"),
+                        help="Where to open the page (default: browser, or $DIFFUSION_INTERFACE_UI)")
+    parser.add_argument("--emacs-format", choices=("org", "markdown"),
+                        default=os.environ.get("DIFFUSION_INTERFACE_EMACS_FORMAT", "org"),
+                        help="With --ui emacs, edit the page as Org (default) or Markdown; needs pandoc")
+    parser.add_argument("--emacs-terminal", action="store_true",
+                        default=os.environ.get("DIFFUSION_INTERFACE_EMACS_TERMINAL", "").lower() in ("1", "true", "yes"),
+                        help="With --ui emacs, open a terminal Emacs (emacs -nw), in a split tmux pane if inside tmux")
+    parser.add_argument("--tmux-split", choices=tuple(TMUX_SPLITS),
+                        default=os.environ.get("DIFFUSION_INTERFACE_TMUX_SPLIT", "above"),
+                        help="Where the terminal Emacs pane goes relative to this one (default: above)")
+    parser.add_argument("--open-browser", dest="browser", action="store_true", default=True,
+                        help="Open the page (the default)")
+    parser.add_argument("--no-browser", dest="browser", action="store_false",
+                        help="Don't open the page anywhere")
     args = parser.parse_args()
 
     root = ws.resolve_workspace(args.workspace)
@@ -124,7 +230,15 @@ def main() -> int:
             return 1
         report(server, root, "Started")
 
-    if args.browser:
+    if args.browser and args.ui == "emacs":
+        if not shutil.which("pandoc"):
+            print("[Diffusion Interface] Note: editing as Org or Markdown in Emacs needs pandoc, which isn't on PATH.",
+                  file=sys.stderr)
+        if args.emacs_terminal:
+            open_emacs_terminal(server["url"], args.emacs_format, args.tmux_split)
+        else:
+            open_emacs(server["url"], args.emacs_format)
+    elif args.browser:
         webbrowser.open(server["url"])
     return 0
 
