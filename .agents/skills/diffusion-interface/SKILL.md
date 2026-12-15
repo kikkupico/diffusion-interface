@@ -40,17 +40,16 @@ bash <skill-dir>/scripts/start_server.sh
 - The port is the one last used here, else the first free one from 8765. `--port N` forces one.
 - `--workspace PATH` picks another project. `--no-browser` skips opening the page.
 - `--ui emacs` opens the page in Emacs instead of the browser: in the user's running Emacs through
-  `emacsclient` if it has a server, else in a new Emacs. The page is edited as Org by default;
-  `--emacs-format markdown` edits it as Markdown. Both need `pandoc`. Use it when the user asks for
-  Emacs, Org or Markdown, or has set `DIFFUSION_INTERFACE_UI=emacs` (and
+  `emacsclient` if it has a server, else in a new Emacs. Emacs documents are **Org** (the default)
+  or **Markdown** (`--emacs-format markdown`) and are kept apart from the browser's HTML ones. Use it
+  when the user asks for Emacs, Org or Markdown, or has set `DIFFUSION_INTERFACE_UI=emacs` (and
   `DIFFUSION_INTERFACE_EMACS_FORMAT`). If Emacs can't be opened, the script prints an expression to
   paste into `M-:`; pass it on.
 - Add `--emacs-terminal` (or `DIFFUSION_INTERFACE_EMACS_TERMINAL=1`) when the user wants Emacs in the
   terminal: inside tmux it opens `emacs -nw` in a new pane split above yours (`--tmux-split
   below|left|right` puts it elsewhere). Outside tmux it prints
   the command for the user to run in a terminal of their own; pass it on, and don't run it
-  yourself, since it would take over your terminal. The server still stores HTML, so Steps 3 and 4 are unchanged:
-  keep writing HTML fragments.
+  yourself, since it would take over your terminal.
 - `--restart` stops this workspace's running server first and starts a fresh one on the same port,
   keeping the documents. Use it when the user asks to restart, after the skill was updated, or to
   change `--port`/`--lan` on a running server. Restart the listener (Step 3) afterwards.
@@ -114,7 +113,8 @@ to you instead of the fallback CLI.
 The listener prints `{"event": "DIFFUSE_REQUESTED", "jobs": [...]}`. For each job:
 
 1. Read these fields:
-   - `working_content`: the current page as HTML, with `//` lines already removed.
+   - `format`: `html`, `org` or `markdown`. **Write the new version in this format.**
+   - `working_content`: the current page in that format, with `//` lines already removed.
    - `comments`: what to change. Each comment has `comment` (the instruction) and `quote`
      (the text it refers to). Lines the user typed as `//` come through here too, with
      `source: "inline"`. Address every comment.
@@ -122,18 +122,24 @@ The listener prints `{"event": "DIFFUSE_REQUESTED", "jobs": [...]}`. For each jo
    Return the **whole next version of the page**, not a reply or a patch. Keep what the user
    wrote or edited by hand unless a comment asks you to change it. Turn rough notes into
    finished writing, and build on the current page rather than starting over.
-2. Write the new version as a **semantic HTML fragment**. Use whichever tags suit the
-   content: `<h1>`–`<h3>`, `<p>`, `<ul>`/`<ol>`, `<blockquote>`, `<table>`,
-   `<pre><code>`, `<details>`, `<img src="https://…" alt="…">`, `<mark>`, `<strong>`,
-   `<em>`. Don't include `<html>`, `<head>` or `<body>`. Don't use scripts, inline styles or
-   code fences. The UI strips scripts and styles anyway.
+2. Write the new version in the job's `format`:
+   - `html`: a **semantic HTML fragment**. Use whichever tags suit the content: `<h1>`–`<h3>`,
+     `<p>`, `<ul>`/`<ol>`, `<blockquote>`, `<table>`, `<pre><code>`, `<details>`,
+     `<img src="https://…" alt="…">`, `<mark>`, `<strong>`, `<em>`. Don't include `<html>`,
+     `<head>` or `<body>`. Don't use scripts, inline styles or code fences. The UI strips
+     scripts and styles anyway.
+   - `org`: an **Org document**, edited in Emacs. Use `*` headings, paragraphs, `-` lists,
+     `| tables |`, `#+begin_quote`/`#+begin_src` blocks, `*bold*`, `/italic/`, `[[links]]`.
+     No HTML, no Markdown, no code fences around the whole page.
+   - `markdown`: **GitHub-flavored Markdown**, edited in Emacs. No HTML, no fence around the
+     whole page.
 3. Save it to a file and push it:
    ```bash
    python3 <skill-dir>/scripts/agent_bridge.py --agent-name "<your name>" push \
      --job-id <job_id> \
      --title "Document Title" \
      --summary "One line on what changed" \
-     --content-file /path/to/output.html
+     --content-file /path/to/output.html   # .org or .md for those formats
    ```
    If the user cancelled the job in the meantime, the push is refused with HTTP 409. That's
    expected; skip it.

@@ -15,7 +15,7 @@ SKILL_DIR = Path(__file__).resolve().parent.parent / ".agents" / "skills" / "dif
 sys.path.insert(0, str(SKILL_DIR))
 
 from diffusion_interface import workspace as ws  # noqa: E402
-from diffusion_interface.server import DiffusionEngine, StateStore, create_server, extract_inline_comments  # noqa: E402
+from diffusion_interface.server import DiffusionEngine, StateStore, build_prompt, create_server, extract_inline_comments  # noqa: E402
 
 
 class TestDiffusionInterface(unittest.TestCase):
@@ -208,6 +208,60 @@ class TestDiffusionInterface(unittest.TestCase):
         docs = self.store.get_snapshot()["documents"]
         self.assertEqual(len(docs), 2)  # the "hello" doc + the current blank one
         self.assertTrue(any(d["is_current"] for d in docs))
+
+
+class TestNativeFormats(unittest.TestCase):
+    """Emacs documents are Org or Markdown end to end: no HTML, no conversion."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = StateStore(Path(tmp.name) / "state.json")
+        self.engine = DiffusionEngine(self.store)
+
+    def test_org_document_round_trip(self) -> None:
+        snap = self.store.reset_workspace("org")
+        self.assertEqual(snap["format"], "org")
+        page = "* Tea\nrough notes\n// make it about green tea\n#+begin_src python\n// keep me\n#+end_src\n>> add temps"
+        self.store.update_node("v0-root", {"content": page, "seed_outline": page})
+        job = self.store.create_generation_job({"parent_id": "v0-root"})
+        self.assertEqual(job["format"], "org")
+        self.assertEqual([c["comment"] for c in job["comments"]], ["make it about green tea", "add temps"])
+        self.assertEqual(job["comments"][1]["quote"], "// keep me")  # the code line, not #+end_src
+        self.assertIn("// keep me", job["working_content"])
+        self.assertNotIn("green tea", job["working_content"])
+
+        node = self.store.complete_job(job["id"], "* Green tea\nBrew at 80°C.")
+        folder = Path(self.store.get_snapshot()["folder_path"])
+        self.assertEqual((folder / f"v{node['version_num']}.org").read_text(), "* Green tea\nBrew at 80°C.")
+        self.assertEqual((folder / "latest.org").read_text(), "* Green tea\nBrew at 80°C.")
+        self.assertFalse(list(folder.glob("*.html")))
+        doc = next(d for d in self.store.get_snapshot()["documents"] if d["is_current"])
+        self.assertEqual(doc["format"], "org")
+
+    def test_markdown_is_never_sniffed_as_html(self) -> None:
+        self.store.reset_workspace("markdown")
+        page = "# Links\nsee <https://example.com>\n// shorter\n```\n// code\n```\n>> a nested quote"
+        self.store.update_node("v0-root", {"content": page})
+        job = self.store.create_generation_job({"parent_id": "v0-root"})
+        self.assertEqual([c["comment"] for c in job["comments"]], ["shorter"])
+        self.assertIn(">> a nested quote", job["working_content"])
+        self.assertIn("// code", job["working_content"])
+
+    def test_headless_fallback_writes_the_document_format(self) -> None:
+        self.store.reset_workspace("org")
+        self.store.update_node("v0-root", {"content": "* Notes\n// tighten"})
+        job = self.store.create_generation_job({"parent_id": "v0-root", "params": {"provider": "local_synth"}})
+        self.assertIn("Output only an Org document", build_prompt(job, job["comments"]))
+        self.engine._run_job(job["id"])
+        content = self.store.get_snapshot()["nodes"][self.store.get_snapshot()["active_node_id"]]["content"]
+        self.assertIn("* Requested changes\n- tighten", content)
+        self.assertNotIn("<", content)
+
+    def test_existing_documents_are_html_and_unknown_formats_are_refused(self) -> None:
+        self.assertEqual(self.store.get_snapshot()["format"], "html")
+        with self.assertRaises(ValueError):
+            self.store.reset_workspace("docx")
 
 
 class TestWorkspaces(unittest.TestCase):

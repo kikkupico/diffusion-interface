@@ -62,6 +62,7 @@ def cmd_status(base_url: str) -> None:
 
     summary = {
         "active_node_id": active_id,
+        "format": state.get("format", "html"),  # write new versions in this format
         "total_versions": len(state.get("nodes", {})),
         "active_version": {
             "id": active_node.get("id"),
@@ -165,8 +166,8 @@ def main() -> None:
     push_p.add_argument("--title", help="Document title for the new version")
     push_p.add_argument("--label", help="Version badge label (e.g. 'v2 · Agent Polish')")
     push_p.add_argument("--summary", help="Summary of changes in this generation")
-    push_p.add_argument("--content", help="Inline HTML content string")
-    push_p.add_argument("--content-file", help="Path to an HTML fragment file containing the generated content")
+    push_p.add_argument("--content", help="Inline content, in the document's format (HTML, Org or Markdown)")
+    push_p.add_argument("--content-file", help="Path to a file with the new version, in the document's format")
 
     args = parser.parse_args()
     global AGENT_NAME

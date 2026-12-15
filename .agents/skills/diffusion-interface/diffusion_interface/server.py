@@ -43,6 +43,10 @@ BLANK_TITLES = ("Blank Seed Canvas", "Diffusion Interface Workspace", "Untitled 
 
 
 DEFAULT_AGENT_NAME = "Agent"
+# A document's format is fixed when it is created: the browser makes HTML pages, Emacs makes Org or
+# Markdown ones. The agent writes each pass in the document's own format; nothing is converted.
+DOC_FORMATS = ("html", "org", "markdown")
+FORMAT_EXTENSIONS = {"html": "html", "org": "org", "markdown": "md"}
 
 # Headless agent CLIs Diffusion Interface can fall back to when no live agent session is listening.
 # Each entry: (display name, binary, argv builder taking (binary, prompt)).
@@ -139,13 +143,26 @@ def markdown_to_html(md: str) -> str:
     return "\n".join(out)
 
 
-def _extract_plain_text_comments(content: str) -> Tuple[List[Dict[str, Any]], str]:
+_ORG_BLOCK = re.compile(r"^\s*#\+(begin|end)_", re.IGNORECASE)
+_MD_FENCE = re.compile(r"^\s*(```|~~~)")
+
+
+def _extract_plain_text_comments(content: str, fmt: Optional[str] = None) -> Tuple[List[Dict[str, Any]], str]:
+    """`// note` lines in plain text, Org or Markdown. Lines inside Org blocks or Markdown fences are
+    code and stay. In Markdown only `//` counts, since `>>` is a nested blockquote there."""
     comments: List[Dict[str, Any]] = []
     kept: List[str] = []
     last_text = ""
+    prefixes = ("//",) if fmt == "markdown" else _COMMENT_PREFIXES
+    in_code = False
     for line in content.splitlines():
         text = line.strip()
-        if text.startswith(_COMMENT_PREFIXES):
+        block = _ORG_BLOCK.match(line) if fmt == "org" else None
+        if block or (fmt == "markdown" and _MD_FENCE.match(line)):
+            in_code = block.group(1).lower() == "begin" if block else not in_code
+            kept.append(line)  # a block delimiter is no anchor for the next comment
+            continue
+        if not in_code and text.startswith(prefixes):
             if text[2:].strip():
                 comments.append({
                     "id": f"inline-{uuid.uuid4().hex[:6]}",
@@ -161,16 +178,17 @@ def _extract_plain_text_comments(content: str) -> Tuple[List[Dict[str, Any]], st
     return comments, "\n".join(kept).strip()
 
 
-def extract_inline_comments(content: str) -> Tuple[List[Dict[str, Any]], str]:
-    """Pull `// note` / `>> note` lines out of canvas content (HTML or plain text).
+def extract_inline_comments(content: str, fmt: Optional[str] = None) -> Tuple[List[Dict[str, Any]], str]:
+    """Pull `// note` / `>> note` lines out of canvas content (HTML, Org, Markdown or plain text).
 
     Returns (comments, cleaned_content). Each comment is anchored to the nearest preceding
-    line of real content. Lines inside <pre> blocks are left alone so code comments survive.
+    line of real content. Lines inside <pre> blocks (or Org/Markdown code blocks) are left alone
+    so code comments survive. Org and Markdown documents are never sniffed for HTML.
     """
     if not content or not content.strip():
         return [], content or ""
-    if not is_html(content):
-        return _extract_plain_text_comments(content)
+    if fmt in ("org", "markdown") or not is_html(content):
+        return _extract_plain_text_comments(content, fmt)
 
     tokens = re.split(r"(<[^>]+>)", content)
     comments: List[Dict[str, Any]] = []
@@ -332,7 +350,7 @@ class StateStore:
         # Otherwise create a fresh document folder
         return self._create_new_doc_unlocked()
 
-    def _create_new_doc_unlocked(self, title: str = "Untitled Diffusion") -> tuple[str, Path, Dict[str, Any]]:
+    def _create_new_doc_unlocked(self, title: str = "Untitled Diffusion", fmt: str = "html") -> tuple[str, Path, Dict[str, Any]]:
         ts = time.strftime("%Y%m%d-%H%M%S")
         doc_id = f"{ts}-{self._slugify(title)}-{uuid.uuid4().hex[:4]}"
         doc_dir = self.documents_dir / doc_id
@@ -340,7 +358,7 @@ class StateStore:
         self.doc_id = doc_id
         self.doc_dir = doc_dir
         self.state_path = doc_dir / "tree.json"
-        data = self._init_blank_tree(doc_id=doc_id, doc_dir=doc_dir, title=title)
+        data = self._init_blank_tree(doc_id=doc_id, doc_dir=doc_dir, title=title, fmt=fmt)
         self._save_unlocked(data)
         self._write_index(doc_id)
         return doc_id, doc_dir, data
@@ -357,6 +375,7 @@ class StateStore:
                 raw = json.loads(self.state_path.read_text(encoding="utf-8"))
                 if "nodes" in raw and "root_id" in raw:
                     raw.setdefault("jobs", {})
+                    raw.setdefault("format", "html")
                     # A job that was mid-flight when the server stopped will never finish; don't let it
                     # lock the UI in "Diffusing…" forever.
                     for job in raw["jobs"].values():
@@ -382,7 +401,7 @@ class StateStore:
             doc_dir=doc_dir or self.state_path.parent,
         )
 
-    def _init_blank_tree(self, doc_id: str, doc_dir: Path, title: str = "Blank Seed Canvas") -> Dict[str, Any]:
+    def _init_blank_tree(self, doc_id: str, doc_dir: Path, title: str = "Blank Seed Canvas", fmt: str = "html") -> Dict[str, Any]:
         root_id = "v0-root"
         now = time.time()
         initial_node = {
@@ -403,6 +422,7 @@ class StateStore:
         return {
             "doc_id": doc_id,
             "folder_path": str(doc_dir),
+            "format": fmt,
             "project_title": title,
             "root_id": root_id,
             "active_node_id": root_id,
@@ -424,7 +444,8 @@ class StateStore:
         tmp_path.write_text(json.dumps(target, indent=2), encoding="utf-8")
         tmp_path.replace(self.state_path)
 
-        # Also write each version's HTML file & latest.html inside this document's folder.
+        # Also write each version's file & latest.<ext> (in the document's format) inside its folder.
+        ext = FORMAT_EXTENSIONS.get(target.get("format", "html"), "html")
         # Only touch files whose content actually changed (autosave fires on every pause in typing).
         doc_folder = self.state_path.parent
         active_id = target.get("active_node_id")
@@ -440,10 +461,10 @@ class StateStore:
             vnum = node.get("version_num", 0)
             body_html = (node.get("content") or node.get("seed_outline") or "").strip()
             if body_html or vnum == 0:
-                write_if_changed(doc_folder / f"v{vnum}.html", body_html)
+                write_if_changed(doc_folder / f"v{vnum}.{ext}", body_html)
             if node.get("id") == active_id:
                 shown = node.get("draft") if node.get("draft") is not None else body_html
-                write_if_changed(doc_folder / "latest.html", (shown or "").strip())
+                write_if_changed(doc_folder / f"latest.{ext}", (shown or "").strip())
 
         self.state_version += 1
         self.cond.notify_all()
@@ -462,9 +483,12 @@ class StateStore:
         title = act_node.get("title") or raw.get("project_title") or folder.name
         if title in BLANK_TITLES and preview:
             title = preview[:48]
+            if raw.get("format") in ("org", "markdown"):
+                title = re.sub(r"^[#*]+\s+", "", title)  # "* Tea" / "# Tea" -> "Tea"
         return {
             "doc_id": folder.name,
             "folder_path": str(folder),
+            "format": raw.get("format", "html"),
             "title": title,
             "preview": preview or "(Blank canvas)",
             "is_blank": len(nodes) <= 1 and not preview,
@@ -712,19 +736,21 @@ class StateStore:
 
             # `// note` lines typed on the page become structured comments for every backend
             # (including the live agent session), and are stripped from the working draft.
+            fmt = self.data.get("format", "html")
             raw_content = req.get("content", self._node_display_html(parent))
-            inline_comments, working_content = extract_inline_comments(raw_content)
+            inline_comments, working_content = extract_inline_comments(raw_content, fmt)
             base_comments = req.get("comments")
             if base_comments is None:
                 base_comments = [c for c in parent.get("comments", []) if not c.get("resolved")]
             seed_outline = req.get("seed_outline", parent.get("seed_outline", ""))
             if inline_comments and seed_outline:
-                seed_outline = extract_inline_comments(seed_outline)[1]
+                seed_outline = extract_inline_comments(seed_outline, fmt)[1]
 
             job_id = f"job-{uuid.uuid4().hex[:8]}"
             params = req.get("params") or parent.get("params") or {}
             job = {
                 "id": job_id,
+                "format": fmt,  # write the next version in this format
                 "parent_id": parent_id,
                 "status": "pending",  # pending -> denoising -> completed / error
                 "created_at": time.time(),
@@ -920,12 +946,14 @@ class StateStore:
                 job["updated_at"] = time.time()
                 self._save_unlocked()
 
-    def reset_workspace(self) -> Dict[str, Any]:
+    def reset_workspace(self, fmt: str = "html") -> Dict[str, Any]:
         """Preserves the current diffusion folder and creates a brand-new diffusion folder."""
+        if fmt not in DOC_FORMATS:
+            raise ValueError(f"Unknown document format {fmt!r}; use one of {', '.join(DOC_FORMATS)}")
         with self.lock:
             self._save_unlocked()
             prev_status = dict(self.data.get("agent_status", {}))
-            self.doc_id, self.doc_dir, self.data = self._create_new_doc_unlocked()
+            self.doc_id, self.doc_dir, self.data = self._create_new_doc_unlocked(fmt=fmt)
             self.data["agent_status"].update(prev_status)
             self._save_unlocked()
             return self.get_snapshot()
@@ -1114,7 +1142,7 @@ class DiffusionEngine:
     @staticmethod
     def _strip_outer_fences(text: str) -> str:
         t = text.strip()
-        for fence in ("```html", "```markdown", "```md", "```"):
+        for fence in ("```html", "```markdown", "```md", "```org", "```"):
             if t.startswith(fence):
                 t = t[len(fence):].strip()
                 if t.endswith("```"):
@@ -1133,10 +1161,20 @@ def build_prompt(job: Dict[str, Any], comments: List[Dict[str, Any]]) -> str:
     else:
         notes = "(none: improve the page as a whole)"
     page = job.get("working_content") or job.get("seed_outline") or "(empty)"
+    fmt = job.get("format", "html")
+    kind = {"html": "HTML", "org": "Org", "markdown": "Markdown"}.get(fmt, "HTML")
+    output_rule = {
+        "org": "- Output only an Org document: * headings, paragraphs, - lists, | tables |, #+begin_quote and\n"
+               "  #+begin_src blocks, *bold*, /italic/, [[links]]. No code fences, no commentary before or after.",
+        "markdown": "- Output only GitHub-flavored Markdown: # headings, paragraphs, - lists, tables, > quotes,\n"
+                    "  fenced code blocks, **bold**, *italic*, [links](...). No commentary before or after.",
+    }.get(fmt, """- Output only a semantic HTML fragment: <h1>-<h3>, <p>, <ul>/<ol>, <blockquote>, <table>, <pre><code>,
+  <details>, <mark>, <strong>, <em>, <img src="https://..." alt="...">.
+- No <html>/<head>/<body>, no scripts or inline styles, no code fences, no commentary before or after.""")
     return f"""You are refining a document in passes. The user writes rough notes and steers with comments.
 Each pass you return the complete next version of the page.
 
-=== CURRENT PAGE (HTML; may be rough notes or an earlier version) ===
+=== CURRENT PAGE ({kind}; may be rough notes or an earlier version) ===
 {page}
 
 === COMMENTS TO ADDRESS (every one of them) ===
@@ -1145,15 +1183,22 @@ Each pass you return the complete next version of the page.
 === RULES ===
 - Keep what the user wrote by hand unless a comment asks to change it; build on it rather than starting over.
 - Turn rough notes and outlines into finished, well-structured writing.
-- Output only a semantic HTML fragment: <h1>-<h3>, <p>, <ul>/<ol>, <blockquote>, <table>, <pre><code>,
-  <details>, <mark>, <strong>, <em>, <img src="https://..." alt="...">.
-- No <html>/<head>/<body>, no scripts or inline styles, no code fences, no commentary before or after.
+{output_rule}
 """
 
 
 def offline_stub(job: Dict[str, Any], comments: List[Dict[str, Any]]) -> str:
     """No-LLM backend for tests and offline demos: echoes the page and lists the comments it would address."""
     page = (job.get("working_content") or "").strip()
+    fmt = job.get("format", "html")
+    if fmt in ("org", "markdown"):
+        page = page or (job.get("seed_outline") or "").strip()
+        if comments:
+            heading = "* Requested changes" if fmt == "org" else "## Requested changes"
+            items = "\n".join(f"- {c.get('comment', '')}" + (f" (on “{c['quote']}”)" if c.get("quote") else "")
+                              for c in comments)
+            page += f"\n\n{heading}\n{items}"
+        return page.strip()
     if not page:
         page = markdown_to_html(job.get("seed_outline") or "") if not is_html(job.get("seed_outline") or "") \
             else job.get("seed_outline", "")
@@ -1421,7 +1466,7 @@ class DiffusionInterfaceHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/reset" or path == "/api/doc/new":
-                snap = self.store.reset_workspace()
+                snap = self.store.reset_workspace(body.get("format") or "html")
                 self._send_json({"state": snap})
                 return
 

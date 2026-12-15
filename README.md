@@ -185,28 +185,30 @@ python3 $B push --job-id <id> --title "…" --content-file out.html
 
 ### Emacs
 
-The page can open in Emacs instead of the browser, edited as Org (the default) or Markdown. Ask
-your agent to open the diffusion interface in Emacs, or start it yourself:
+Documents can live in Emacs instead of the browser, as Org (the default) or Markdown. Ask your
+agent to open the diffusion interface in Emacs, or start it yourself:
 
 ```bash
 bash .agents/skills/diffusion-interface/scripts/start_server.sh --ui emacs                         # Org
 bash .agents/skills/diffusion-interface/scripts/start_server.sh --ui emacs --emacs-format markdown
 ```
 
+Emacs documents are native: the agent writes each pass straight in Org or Markdown, the versions
+are saved as `.org` or `.md` files, and nothing is converted. They are kept apart from the
+browser's HTML documents, and each side only lists its own. It needs Emacs 27.1 or later.
+
 It uses your running Emacs through `emacsclient` if it has a server, else it starts a new Emacs.
 Add `--emacs-terminal` for Emacs in the terminal (`emacs -nw`): inside tmux it opens in a new pane
 above your agent (`--tmux-split below|left|right` to change that); elsewhere it prints the command
-to run. Set `DIFFUSION_INTERFACE_UI=emacs`
-(plus `DIFFUSION_INTERFACE_EMACS_FORMAT=markdown` or `DIFFUSION_INTERFACE_EMACS_TERMINAL=1`) to make
-those the defaults. It needs Emacs 27.1 or later and [pandoc](https://pandoc.org), which converts to and
-from the HTML the server stores. A page you haven't touched is never converted back, so the
-agent's HTML stays as written. The browser keeps working alongside it.
+to run. Set `DIFFUSION_INTERFACE_UI=emacs` (plus `DIFFUSION_INTERFACE_EMACS_FORMAT=markdown` or
+`DIFFUSION_INTERFACE_EMACS_TERMINAL=1`) to make those the defaults.
 
 `C-x C-s` saves hand edits and `C-c C-c` is ✦. In Org, `C-c C-c` keeps its Org meaning in
 tables, lists and source blocks. Everything else is under `C-c _`: `t` shows the version tree
 (RET opens a version, `=` diffs it against its parent, `r` gives another take), `;` comments on
-the region, `p` previews the rendered page, and `f` switches between Org, Markdown and HTML.
-`//` and `>>` lines steer the next pass, as they do in the browser. `C-h m` lists every key.
+the region, `o` opens another document and `n` starts one (`C-u` to pick its format). `//` lines
+steer the next pass, as in the browser (`>>` works too in Org; in Markdown it is a quote).
+`C-h m` lists every key.
 
 To load it from your own config instead, use
 [`diffusion.el`](.agents/skills/diffusion-interface/emacs/diffusion.el) and `M-x diffusion`

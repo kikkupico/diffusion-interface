@@ -1190,7 +1190,8 @@
     function renderDocumentsModal(state) {
       $("currentFolderLabel").textContent = state.folder_path ? `Saved in ${state.folder_path}` : "";
       $("agentDetail").textContent = agentDescription(state.agent);
-      const docs = state.documents || [];
+      // Org and Markdown documents belong to the Emacs front end.
+      const docs = (state.documents || []).filter(d => (d.format || "html") === "html");
       $("docCountLabel").textContent = docs.length ? `${docs.length}` : "";
       const list = $("documentsList");
       list.innerHTML = docs.map(d => `

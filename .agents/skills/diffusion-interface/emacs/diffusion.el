@@ -17,13 +17,13 @@
 ;;
 ;;   M-x diffusion          open the active document of the server at `diffusion-url'
 ;;
-;; The server stores pages as HTML.  By default you edit them as Org
-;; (`diffusion-format'), or as Markdown; pandoc converts in both directions.  A
-;; page you haven't edited is never converted back, so the agent's HTML
-;; stays as it wrote it.
+;; Emacs documents are Org or Markdown through and through: the agent writes
+;; each pass in the document's own format and nothing is converted.  They are
+;; kept apart from the browser's HTML documents.  `diffusion-format' picks the
+;; format of new documents (Org by default).
 ;;
-;; The page buffer uses `org-mode', `markdown-mode' (or `text-mode') or
-;; `mhtml-mode', with `diffusion-page-mode' on top:
+;; The page buffer uses `org-mode' or `markdown-mode' (else `text-mode'),
+;; with `diffusion-page-mode' on top:
 ;;
 ;;   C-x C-s   save hand edits (a draft on top of the current version)
 ;;   C-c C-c   ✦ diffuse: refine the whole page in one pass (cancels if running).
@@ -32,7 +32,7 @@
 ;;   C-c _     prefix for everything else (C-c _ C-h lists them):
 ;;     c ✦   k cancel   t version tree   d diff with parent   r another take
 ;;     v save edits as a version   ; comment on region   l list comments
-;;     o open document   n new document   p preview   g reload   f format
+;;     o open document   n new document (C-u: ask the format)   g reload
 ;;
 ;; `//' lines typed on the page steer the next pass, exactly as in the browser.
 
@@ -45,9 +45,6 @@
 (require 'diff)
 (require 'cl-lib)
 (require 'seq)
-(require 'xml)
-(require 'mhtml-mode)
-(require 'shr)
 
 (defgroup diffusion nil
   "Emacs front end for Diffusion Interface."
@@ -59,16 +56,12 @@
   :type 'string)
 
 (defcustom diffusion-format 'org
-  "How the page is edited in Emacs.  The server always stores HTML.
-`markdown' and `org' need pandoc (see `diffusion-pandoc-program');
-`html' edits the stored HTML directly."
-  :type '(choice (const :tag "Markdown" markdown)
-                 (const :tag "Org" org)
-                 (const :tag "HTML" html)))
-
-(defcustom diffusion-pandoc-program "pandoc"
-  "The pandoc executable, used to convert pages to and from HTML."
-  :type 'string)
+  "Format of new documents made in Emacs: `org' or `markdown'.
+The agent writes every pass in the document's own format.  When Emacs opens
+and the server's active document is a browser (HTML) one, it switches to
+the newest document in this format, or starts one."
+  :type '(choice (const :tag "Org" org)
+                 (const :tag "Markdown" markdown)))
 
 (defcustom diffusion-poll-seconds 25
   "How long each long-poll for server changes may wait."
@@ -90,7 +83,10 @@
 (defconst diffusion--tree-buffer "*diffusion-tree*")
 
 (defvar-local diffusion--node-id nil "Id of the version shown in this page buffer.")
-(defvar-local diffusion--shown-html nil "Server HTML this page buffer was last loaded from.")
+(defvar-local diffusion--shown-text nil "Text this page buffer was last loaded with.")
+(defvar diffusion--warned-doc nil "HTML document already reported as not for Emacs.")
+
+(defconst diffusion--emacs-formats '("org" "markdown"))
 
 ;;;; HTTP
 
@@ -193,6 +189,8 @@ Returns the parsed response.  Any \"state\" in it is rendered."
         (alist-get 'seed_outline node)
         "")))
 
+(defun diffusion--doc-format () (or (alist-get 'format diffusion--state) "html"))
+
 (defun diffusion--running-job ()
   "The newest pending or denoising job, if any."
   (car (sort (seq-filter (lambda (j) (member (alist-get 'status j) '("pending" "denoising")))
@@ -249,25 +247,28 @@ snapshot older than the one already held is ignored."
 With FORCE, replace the buffer regardless."
   (let* ((id (diffusion--active-id))
          (node (diffusion--node id))
-         (html (diffusion--display-text node)))
+         (fmt (diffusion--doc-format))
+         (text (diffusion--display-text node)))
     (cond
+     ((not (member fmt diffusion--emacs-formats))
+      ;; The browser opened one of its HTML documents; leave the page alone.
+      (unless (equal diffusion--warned-doc (alist-get 'doc_id diffusion--state))
+        (setq diffusion--warned-doc (alist-get 'doc_id diffusion--state))
+        (message "diffusion: the browser opened an HTML document; C-c _ o opens an Emacs one")))
      ((and (not force) (buffer-modified-p))
       (unless (equal id diffusion--node-id)
         (message "diffusion: %s is now active; C-c _ g loads it (drops your unsaved edits)"
                  (diffusion--node-name node))))
-     ((and (not force) (equal id diffusion--node-id) (equal html diffusion--shown-html)))
+     ((and (not force) (equal id diffusion--node-id) (equal text diffusion--shown-text)))
      (t
-      (let ((text (condition-case err
-                      (diffusion--from-html html)
-                    (error (message "diffusion: showing raw HTML: %s" (error-message-string err))
-                           html)))
-            (pos (point))
-            (inhibit-read-only t))
-        (erase-buffer)
-        (insert text)
+      (let ((pos (point)))
+        (diffusion--setup-page (current-buffer) fmt)  ; a major mode change resets the locals
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (insert text))
         (goto-char (min pos (point-max)))
         (setq diffusion--node-id id
-              diffusion--shown-html html)
+              diffusion--shown-text text)
         (set-buffer-modified-p nil))))
     (force-mode-line-update)))
 
@@ -298,9 +299,7 @@ With FORCE, replace the buffer regardless."
     (define-key map "l" #'diffusion-comments)
     (define-key map "o" #'diffusion-open-document)
     (define-key map "n" #'diffusion-new-document)
-    (define-key map "p" #'diffusion-preview)
     (define-key map "g" #'diffusion-revert)
-    (define-key map "f" #'diffusion-set-format)
     map)
   "Diffusion commands, under C-c _ in the page.
 Org and Markdown use nearly every C-c C-<letter> key, so they live here.")
@@ -329,19 +328,18 @@ Org and Markdown use nearly every C-c C-<letter> key, so they live here.")
     (remove-hook 'write-contents-functions #'diffusion--write t)
     (remove-hook 'kill-buffer-hook #'diffusion--stop-poll t)))
 
-(defun diffusion--major-mode ()
-  "The major mode for pages in `diffusion-format'."
-  (pcase diffusion-format
-    ('org #'org-mode)
-    ('markdown (cond ((fboundp 'gfm-mode) #'gfm-mode)
-                     ((fboundp 'markdown-mode) #'markdown-mode)
-                     (t #'text-mode)))
-    (_ #'mhtml-mode)))
+(defun diffusion--major-mode (fmt)
+  "The major mode for documents in format FMT (\"org\" or \"markdown\")."
+  (if (equal fmt "org")
+      #'org-mode
+    (cond ((fboundp 'gfm-mode) #'gfm-mode)
+          ((fboundp 'markdown-mode) #'markdown-mode)
+          (t #'text-mode))))
 
-(defun diffusion--setup-page (buf)
-  "Put BUF in the major mode for `diffusion-format', with `diffusion-page-mode'."
+(defun diffusion--setup-page (buf fmt)
+  "Put BUF in the major mode for format FMT, with `diffusion-page-mode'."
   (with-current-buffer buf
-    (let ((mode (diffusion--major-mode)))
+    (let ((mode (diffusion--major-mode fmt)))
       (unless (and (eq major-mode mode) diffusion-page-mode)
         (funcall mode)
         (diffusion-page-mode 1)))))
@@ -361,9 +359,15 @@ With a prefix argument, ask for the server URL first."
                           (read-string "Server URL: " diffusion-url))))
   (when url (setq diffusion-url (string-remove-suffix "/" url)))
   (let ((buf (get-buffer-create diffusion--page-buffer)))
-    (diffusion--check-pandoc)
-    (diffusion--setup-page buf)
+    (diffusion--setup-page buf (symbol-name diffusion-format))
     (diffusion--accept-state (diffusion--api "/api/state"))
+    (unless (member (diffusion--doc-format) diffusion--emacs-formats)
+      ;; The browser's HTML document is open: switch to the newest Emacs one, or start one.
+      (let ((doc (seq-find (lambda (d) (equal (alist-get 'format d) (symbol-name diffusion-format)))
+                           (alist-get 'documents diffusion--state))))
+        (if doc
+            (diffusion--post "/api/doc/load" `((doc_id . ,(alist-get 'doc_id doc))))
+          (diffusion--post "/api/doc/new" `((format . ,(symbol-name diffusion-format)))))))
     (with-current-buffer buf (diffusion--refresh-page t))
     (pop-to-buffer-same-window buf)
     (diffusion--poll)))
@@ -371,92 +375,6 @@ With a prefix argument, ask for the server URL first."
 (defun diffusion--page ()
   (or (get-buffer diffusion--page-buffer)
       (user-error "No diffusion page; run M-x diffusion")))
-
-;;;; Converting between HTML and the editing format
-
-(defun diffusion--pandoc-format ()
-  (pcase diffusion-format ('markdown "gfm") ('org "org")))
-
-(defun diffusion--check-pandoc ()
-  (unless (or (eq diffusion-format 'html) (executable-find diffusion-pandoc-program))
-    (user-error "Editing as %s needs pandoc; install it or set `diffusion-format' to html"
-                diffusion-format)))
-
-(defun diffusion--pandoc (text from to)
-  "Convert TEXT from pandoc format FROM to TO."
-  (diffusion--check-pandoc)
-  (let ((err (make-temp-file "diffusion-pandoc")))
-    (unwind-protect
-        (with-temp-buffer
-          (insert text)
-          (let* ((coding-system-for-read 'utf-8)
-                 (coding-system-for-write 'utf-8)
-                 (status (call-process-region (point-min) (point-max) diffusion-pandoc-program
-                                              t (list t err) nil
-                                              "-f" (concat from (if (equal from "gfm") "-gfm_auto_identifiers"
-                                                                   "-auto_identifiers"))
-                                              "-t" to "--wrap=none"
-                                              ;; Plain <pre><code> for the agent, not highlighting spans.
-                                              (if (equal to "html") "--no-highlight" "--quiet"))))
-            (unless (eql status 0)
-              (error "pandoc failed: %s"
-                     (with-temp-buffer (insert-file-contents err) (string-trim (buffer-string)))))
-            (buffer-string)))
-      (delete-file err))))
-
-(defun diffusion--html-p (text)
-  (string-match-p "</?[a-zA-Z][^>]*>" text))
-
-(defun diffusion--from-html (html)
-  "The server's HTML as text in `diffusion-format'.  Plain text (a seed typed
-as notes) is shown as it is."
-  (if (or (eq diffusion-format 'html) (not (diffusion--html-p html)))
-      html
-    (diffusion--pandoc html "html" (diffusion--pandoc-format))))
-
-(defun diffusion--to-html (text)
-  "TEXT in `diffusion-format' as HTML for the server."
-  (if (eq diffusion-format 'html)
-      text
-    (string-trim (diffusion--pandoc (diffusion--protect-comment-lines text)
-                                    (diffusion--pandoc-format) "html"))))
-
-(defun diffusion--protect-comment-lines (text)
-  "Make each `//' or `>>' steering line of TEXT its own HTML paragraph.
-Otherwise Markdown joins it to the paragraph above (so the server can't
-find it) and reads `>>' as a quote.  Lines in code blocks are left alone."
-  (let ((org (eq diffusion-format 'org)) in-code out)
-    (dolist (line (split-string text "\n"))
-      (cond
-       ((if org
-            (string-match-p "\\`[ \t]*#\\+\\(begin\\|end\\)_" line)
-          (string-match-p "\\`[ \t]*\\(```\\|~~~\\)" line))
-        (setq in-code (if org
-                          (let ((case-fold-search t))
-                            (string-match-p "begin_" line))
-                        (not in-code)))
-        (push line out))
-       ((and (not in-code) (string-match-p "\\`[ \t]*\\(//\\|>>\\)" line))
-        (let ((p (format "<p>%s</p>" (xml-escape-string (string-trim line)))))
-          (push (if org (concat "#+HTML: " p) (concat "\n" p "\n")) out)))
-       (t (push line out))))
-    (string-join (nreverse out) "\n")))
-
-(defun diffusion--plain-text (text)
-  "TEXT with HTML tags removed, one line per block."
-  (if (not (string-match-p "</?[a-zA-Z][^>]*>" text))
-      (string-trim text)
-    (with-temp-buffer
-      (insert text)
-      (goto-char (point-min))
-      (while (re-search-forward
-              "<br\\s-*/?>\\|</?\\(p\\|div\\|li\\|h[1-6]\\|blockquote\\|pre\\|tr\\|ul\\|ol\\|table\\)\\b[^>]*>" nil t)
-        (replace-match "\n"))
-      (goto-char (point-min))
-      (while (re-search-forward "<[^>]+>" nil t) (replace-match ""))
-      (string-trim (replace-regexp-in-string
-                    "\n\\s-*\n+" "\n"
-                    (xml-substitute-special (buffer-string)))))))
 
 (defun diffusion--write ()
   "Save the page buffer's text as a draft of its version.  Used on C-x C-s."
@@ -468,14 +386,13 @@ find it) and reads `>>' as a quote.  Lines in code blocks are left alone."
   "Send unsaved edits in the page buffer to the server."
   (with-current-buffer (diffusion--page)
     (when (buffer-modified-p)
-      (let ((html (diffusion--to-html
-                   (buffer-substring-no-properties (point-min) (point-max)))))
-        (setq diffusion--shown-html html)
+      (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+        (setq diffusion--shown-text text)
         (set-buffer-modified-p nil)
         (diffusion--post "/api/node/update"
                          `((node_id . ,diffusion--node-id)
-                           (content . ,html)
-                           (seed_outline . ,(diffusion--plain-text html))))))))
+                           (content . ,text)
+                           (seed_outline . ,text)))))))
 
 ;;;; Commands
 
@@ -487,8 +404,7 @@ find it) and reads `>>' as a quote.  Lines in code blocks are left alone."
     (with-current-buffer (diffusion--page)
       (when (string-empty-p (string-trim (buffer-string)))
         (user-error "Write some notes first"))
-      ;; Saved edits become the version's draft, which the server feeds to the
-      ;; pass; an untouched page goes in as the HTML the agent wrote.
+      ;; Saved edits become the version's draft, which the server feeds to the pass.
       (diffusion--save-edits)
       (diffusion--start-job `((parent_id . ,diffusion--node-id))))))
 
@@ -512,19 +428,6 @@ find it) and reads `>>' as a quote.  Lines in code blocks are left alone."
                     thereis (memq (org-element-type e) diffusion--org-own-contexts)))
       (call-interactively #'org-ctrl-c-ctrl-c)
     (diffusion-diffuse)))
-
-(defun diffusion-set-format (format)
-  "Edit the page as FORMAT from now on: markdown, org or html."
-  (interactive
-   (list (intern (completing-read (format "Edit as (now %s): " diffusion-format)
-                                  '("markdown" "org" "html") nil t))))
-  (diffusion--save-edits)
-  (setq diffusion-format format)
-  (diffusion--check-pandoc)
-  (let ((buf (diffusion--page)))
-    (diffusion--setup-page buf)
-    (with-current-buffer buf (diffusion--refresh-page t)))
-  (message "Editing as %s" format))
 
 (defun diffusion--start-job (body)
   (let ((data (diffusion--post "/api/generate" body)))
@@ -586,7 +489,7 @@ find it) and reads `>>' as a quote.  Lines in code blocks are left alone."
     (diffusion--start-job
      `((parent_id . ,(alist-get 'parent_id node))
        (content . ,input)
-       (seed_outline . ,(diffusion--plain-text input))
+       (seed_outline . ,input)
        (comments . ,(vconcat
                      (mapcar (lambda (c)
                                (let ((c (copy-alist c)))
@@ -608,8 +511,7 @@ find it) and reads `>>' as a quote.  Lines in code blocks are left alone."
     (diffusion--post "/api/comment/add"
                      (list (cons 'node_id diffusion--node-id)
                            (cons 'quote (if beg
-                                            (diffusion--plain-text
-                                             (buffer-substring-no-properties beg end))
+                                            (string-trim (buffer-substring-no-properties beg end))
                                           ""))
                            (cons 'comment text))))
   (deactivate-mark)
@@ -656,15 +558,13 @@ find it) and reads `>>' as a quote.  Lines in code blocks are left alone."
     (diffusion--post "/api/comment/delete" `((node_id . ,diffusion--node-id) (comment_id . ,cid)))
     (diffusion-comments)))
 
-;;;; Diff and preview
+;;;; Diff
 
-(defun diffusion--text-buffer (name html)
+(defun diffusion--text-buffer (name text)
   (with-current-buffer (get-buffer-create name)
     (let ((inhibit-read-only t))
       (erase-buffer)
-      (insert (if (eq diffusion-format 'html)
-                  (diffusion--plain-text html)
-                (diffusion--from-html html))))
+      (insert text))
     (current-buffer)))
 
 (defun diffusion-diff (&optional id)
@@ -680,45 +580,38 @@ find it) and reads `>>' as a quote.  Lines in code blocks are left alone."
                    (format " *diffusion %s*" (diffusion--node-name node))
                    (diffusion--display-text node)))))
 
-(defun diffusion-preview ()
-  "Render the page as HTML in a side window."
-  (interactive)
-  (let ((html (with-current-buffer (diffusion--page)
-                (diffusion--to-html (buffer-substring-no-properties (point-min) (point-max)))))
-        (buf (get-buffer-create "*diffusion-preview*")))
-    (with-current-buffer buf
-      (let ((inhibit-read-only t))
-        (erase-buffer)
-        (insert html)
-        (shr-render-region (point-min) (point-max)))
-      (goto-char (point-min))
-      (special-mode))
-    (display-buffer buf)))
-
 ;;;; Documents
 
 (defun diffusion-open-document ()
   "Switch the server to another document."
   (interactive)
   (diffusion--save-edits)
-  (let* ((docs (alist-get 'documents diffusion--state))
+  (let* ((docs (seq-filter (lambda (d) (member (alist-get 'format d) diffusion--emacs-formats))
+                          (alist-get 'documents diffusion--state)))
          (choices (mapcar (lambda (d)
-                            (cons (format "%s  (v%s, %s versions)"
+                            (cons (format "%s  (%s, v%s, %s versions)"
                                           (alist-get 'title d)
+                                          (alist-get 'format d)
                                           (alist-get 'active_version_num d)
                                           (alist-get 'version_count d))
                                   (alist-get 'doc_id d)))
                           docs))
-         (pick (completing-read "Document: " choices nil t)))
+         (pick (if choices
+                   (completing-read "Document: " choices nil t)
+                 (user-error "No Org or Markdown documents yet; C-c _ n starts one"))))
     (diffusion--post "/api/doc/load" `((doc_id . ,(cdr (assoc pick choices)))))))
 
-(defun diffusion-new-document ()
-  "Start a new, blank document."
-  (interactive)
-  (diffusion--save-edits)
-  (diffusion--post "/api/doc/new" nil)
-  (with-current-buffer (diffusion--page) (diffusion--refresh-page t))
-  (message "New document: write rough notes, then C-c C-c"))
+(defun diffusion-new-document (&optional format)
+  "Start a new, blank document in FORMAT (default `diffusion-format').
+With a prefix argument, ask for the format."
+  (interactive
+   (list (and current-prefix-arg
+              (intern (completing-read "Format: " diffusion--emacs-formats nil t)))))
+  (let ((fmt (symbol-name (or format diffusion-format))))
+    (diffusion--save-edits)
+    (diffusion--post "/api/doc/new" `((format . ,fmt)))
+    (with-current-buffer (diffusion--page) (diffusion--refresh-page t))
+    (message "New %s document: write rough notes, then C-c C-c" fmt)))
 
 ;;;; Version tree
 

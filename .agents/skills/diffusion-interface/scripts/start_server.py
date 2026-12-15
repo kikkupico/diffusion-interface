@@ -165,7 +165,7 @@ def main() -> int:
                         help="Where to open the page (default: browser, or $DIFFUSION_INTERFACE_UI)")
     parser.add_argument("--emacs-format", choices=("org", "markdown"),
                         default=os.environ.get("DIFFUSION_INTERFACE_EMACS_FORMAT", "org"),
-                        help="With --ui emacs, edit the page as Org (default) or Markdown; needs pandoc")
+                        help="With --ui emacs, the format of new documents: Org (default) or Markdown")
     parser.add_argument("--emacs-terminal", action="store_true",
                         default=os.environ.get("DIFFUSION_INTERFACE_EMACS_TERMINAL", "").lower() in ("1", "true", "yes"),
                         help="With --ui emacs, open a terminal Emacs (emacs -nw), in a split tmux pane if inside tmux")
@@ -231,9 +231,6 @@ def main() -> int:
         report(server, root, "Started")
 
     if args.browser and args.ui == "emacs":
-        if not shutil.which("pandoc"):
-            print("[Diffusion Interface] Note: editing as Org or Markdown in Emacs needs pandoc, which isn't on PATH.",
-                  file=sys.stderr)
         if args.emacs_terminal:
             open_emacs_terminal(server["url"], args.emacs_format, args.tmux_split)
         else:
