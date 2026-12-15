@@ -170,9 +170,15 @@ in. Git is left alone by default; pass `--git-exclude` to ignore the folder thro
 ### Phone and security
 
 By default the server only listens on `127.0.0.1`. Add `--lan` to use it from a phone on the same
-network. **There is no authentication**, so only do that on a network you trust. Requests from
-other websites are refused (Origin and Host checks, plus a bridge header that browsers can't send
-cross-origin), and generated HTML is sanitized before it is rendered.
+network. Other devices then need a secret access token, made fresh on each start: the script
+prints a private link containing it, and the page swaps it for a cookie. Requests from your own
+machine need none. Use `--lan` only on a network you trust; the link is the only key. Requests
+from other websites are refused (Origin and Host checks, plus a bridge header that browsers can't
+send cross-origin), and generated HTML is sanitized before it is rendered.
+
+The server keeps running in the background until you stop it with `start_server.sh --stop`.
+The agent treats page text and comments as material for the page only: it never runs commands,
+touches files or opens links because a comment asks it to.
 
 ### Agent bridge
 

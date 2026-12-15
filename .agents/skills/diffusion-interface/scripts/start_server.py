@@ -9,6 +9,7 @@ import os
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -24,11 +25,27 @@ sys.path.insert(0, str(SCRIPT_DIR.parent))
 from diffusion_interface import workspace as ws  # noqa: E402
 
 
+def lan_address() -> str:
+    """This machine's address on the local network (no packet is sent)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # TEST-NET: only picks the outgoing interface
+            return s.getsockname()[0]
+    except OSError:
+        return "<this-machine-ip>"
+
+
 def report(server: dict, root: Path, verb: str) -> None:
     bridge = shlex.join(["python3", str(SCRIPT_DIR / "agent_bridge.py"), "--workspace", str(root)])
     print(f"[Diffusion Interface] {verb} server (PID {server.get('pid')}) at {server['url']}")
     print(f"[Diffusion Interface] Workspace: {root}")
     print(f"[Diffusion Interface] Bridge: {bridge}")
+    token = ws.read_server_info(root).get("token")
+    if token:
+        print(f"[Diffusion Interface] Other devices need this private link (it holds the access token): "
+              f"http://{lan_address()}:{server['port']}/?token={token}")
+    print(f"[Diffusion Interface] It keeps running in the background; stop it with: "
+          f"{shlex.join(['bash', str(SCRIPT_DIR / 'start_server.sh'), '--stop', '--workspace', str(root)])}")
 
 
 def _lisp_string(text: str) -> str:
@@ -159,6 +176,7 @@ def main() -> int:
     parser.add_argument("--host", default=None, help="Address to bind (default: 127.0.0.1)")
     parser.add_argument("--lan", action="store_true", help="Bind to 0.0.0.0 so phones on the network can connect")
     parser.add_argument("--git-exclude", action="store_true", help="Add .diffusion-interface/ to the repo's .git/info/exclude")
+    parser.add_argument("--stop", action="store_true", help="Stop this workspace's running server and exit")
     parser.add_argument("--restart", action="store_true",
                         help="Stop this workspace's running server first, e.g. to load updated code or change --port/--lan")
     parser.add_argument("--ui", choices=("browser", "emacs"), default=os.environ.get("DIFFUSION_INTERFACE_UI", "browser"),
@@ -185,6 +203,11 @@ def main() -> int:
         ws.ensure_git_excluded(root)
 
     server = ws.find_server(root)
+    if args.stop:
+        if not server:
+            print(f"[Diffusion Interface] No server running for {root}")
+            return 0
+        return 0 if stop(server, root) else 1
     if server and args.restart:
         if not stop(server, root):
             return 1

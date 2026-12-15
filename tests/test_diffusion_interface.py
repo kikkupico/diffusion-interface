@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -15,7 +16,9 @@ SKILL_DIR = Path(__file__).resolve().parent.parent / ".agents" / "skills" / "dif
 sys.path.insert(0, str(SKILL_DIR))
 
 from diffusion_interface import workspace as ws  # noqa: E402
-from diffusion_interface.server import DiffusionEngine, StateStore, build_prompt, create_server, extract_inline_comments  # noqa: E402
+from diffusion_interface.server import (  # noqa: E402
+    DiffusionEngine, StateStore, build_prompt, create_server, extract_inline_comments, request_authorized,
+)
 
 
 class TestDiffusionInterface(unittest.TestCase):
@@ -264,6 +267,66 @@ class TestNativeFormats(unittest.TestCase):
             self.store.reset_workspace("docx")
 
 
+def _lan_ip():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))
+            ip = s.getsockname()[0]
+        return None if ip.startswith("127.") or ip == "0.0.0.0" else ip
+    except OSError:
+        return None
+
+
+class TestLanAccess(unittest.TestCase):
+    """With --lan, only this machine and holders of the access token get in."""
+
+    def test_authorization_rule(self) -> None:
+        tok = "s3cret-token"
+        self.assertTrue(request_authorized(None, "192.168.1.9", {}, "/api/state", ""))
+        for local in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            self.assertTrue(request_authorized(tok, local, {}, "/api/generate", ""))
+        remote = "192.168.1.9"
+        self.assertFalse(request_authorized(tok, remote, {}, "/api/generate", ""))
+        self.assertFalse(request_authorized(tok, remote, {"X-Diffusion-Interface-Token": "wrong"}, "/api/state", ""))
+        self.assertTrue(request_authorized(tok, remote, {"X-Diffusion-Interface-Token": tok}, "/api/state", ""))
+        self.assertTrue(request_authorized(tok, remote, {"Cookie": f"a=b; di_token={tok}"}, "/api/comment/add", ""))
+        self.assertTrue(request_authorized(tok, remote, {}, "/", f"token={tok}"))
+        self.assertFalse(request_authorized(tok, remote, {}, "/api/state", f"token={tok}"))  # link only opens the page
+
+    @unittest.skipUnless(_lan_ip(), "no LAN address")
+    def test_other_devices_need_the_token(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        httpd = create_server(host="0.0.0.0", port=0, state_path=Path(tmp.name) / "state.json", token="tok123")
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://{_lan_ip()}:{httpd.server_address[1]}"
+
+        def status(path, headers=None, data=None):
+            req = urllib.request.Request(base + path, headers=headers or {}, data=data)
+            opener = urllib.request.build_opener(type("NoRedirect", (urllib.request.HTTPRedirectHandler,), {
+                "redirect_request": lambda *a, **k: None}))
+            try:
+                with opener.open(req, timeout=5) as resp:
+                    return resp.status, resp.headers
+            except urllib.error.HTTPError as e:
+                e.close()
+                return e.code, e.headers
+
+        self.assertEqual(status("/")[0], 401)
+        self.assertEqual(status("/api/state")[0], 401)
+        self.assertEqual(status("/api/generate", {"Content-Type": "application/json"}, b"{}")[0], 401)
+        code, headers = status("/?token=tok123")
+        self.assertEqual(code, 302)
+        self.assertIn("di_token=tok123", headers["Set-Cookie"])
+        self.assertIn("HttpOnly", headers["Set-Cookie"])
+        self.assertEqual(status("/api/state", {"Cookie": "di_token=tok123"})[0], 200)
+        # This machine needs no token.
+        with urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/api/state", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+
+
 class TestWorkspaces(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -415,6 +478,27 @@ class TestWorkspaces(unittest.TestCase):
         res = self.run_script("start_server.py", "--serve", "--workspace", str(a), cwd=a)
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("already running", res.stderr)
+
+    def test_lan_start_prints_a_private_link_and_stop_stops_it(self) -> None:
+        a = self.repo("a")
+        res = self.run_script("start_server.py", "--no-browser", "--lan", cwd=a)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        info = ws.read_server_info(a)
+        self.addCleanup(self.stop, info["pid"])
+        self.assertTrue(info.get("token"))
+        self.assertIn(f"/?token={info['token']}", res.stdout)
+        self.assertEqual(ws.server_file(a).stat().st_mode & 0o777, 0o600)
+        self.assertIn("--stop", res.stdout)
+        res = self.run_script("start_server.py", "--stop", cwd=a)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Stopped server", res.stdout)
+        self.assertIsNone(ws.find_server(a))
+        self.assertIn("No server running", self.run_script("start_server.py", "--stop", cwd=a).stdout)
+
+    def test_local_server_has_no_token(self) -> None:
+        a = self.repo("a")
+        self.start(a, a)
+        self.assertNotIn("token", ws.read_server_info(a))
 
     def test_occupied_port_fails_and_bridge_reports_missing_server(self) -> None:
         a = self.repo("a")

@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -1229,9 +1230,44 @@ def _trusted_host(host: str) -> bool:
         return False
 
 
+TOKEN_HEADER = "X-Diffusion-Interface-Token"
+TOKEN_COOKIE = "di_token"
+
+
+def _is_loopback(address: str) -> bool:
+    address = address.split("%", 1)[0]
+    if address.startswith("::ffff:"):
+        address = address[len("::ffff:"):]
+    try:
+        return ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        return False
+
+
+def _cookie(header: Optional[str], name: str) -> Optional[str]:
+    for part in (header or "").split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == name:
+            return value
+    return None
+
+
+def request_authorized(token: Optional[str], client_ip: str, headers: Any, path: str, query: str) -> bool:
+    """Whether a request may be served. With --lan the server has an access token: requests from this
+    machine (the agent bridge, Emacs, the local browser) need none, but every request from another
+    device must carry it, so nobody else on the network can read pages or queue text for the agent."""
+    if not token or _is_loopback(client_ip):
+        return True
+    offered = [headers.get(TOKEN_HEADER), _cookie(headers.get("Cookie"), TOKEN_COOKIE)]
+    if path in ("/", "/index.html"):
+        offered.append(parse_qs(query).get("token", [None])[0])  # the link printed by start_server
+    return any(o and secrets.compare_digest(o, token) for o in offered)
+
+
 class DiffusionInterfaceHandler(BaseHTTPRequestHandler):
     store: StateStore
     engine: DiffusionEngine
+    token: Optional[str] = None  # required from other devices when the server is reachable on the LAN
 
     def log_message(self, fmt: str, *args: Any) -> None:
         # Quiet standard polling logs unless error
@@ -1266,6 +1302,8 @@ class DiffusionInterfaceHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin is not None and origin.strip().lower() != f"http://{host}":
             return 403, "Cross-origin requests are not allowed"
+        if not request_authorized(self.token, self.client_address[0], self.headers, path, urlparse(self.path).query):
+            return 401, "This server needs its access token: open the link start_server printed"
         if path.startswith("/api/"):
             if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):
                 return 403, "Cross-site requests are not allowed"
@@ -1337,6 +1375,15 @@ class DiffusionInterfaceHandler(BaseHTTPRequestHandler):
                 j for j in snap["jobs"].values() if j["status"] in ("pending", "denoising")
             ]
             self._send_json({"pending_jobs": pending, "state_version": snap["state_version"]})
+            return
+
+        if path in ("/", "/index.html") and self.token and "token" in parse_qs(parsed.query):
+            # Swap the token in the link for a cookie, so it leaves the address bar and history.
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Set-Cookie", f"{TOKEN_COOKIE}={self.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000")
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
 
         if path == "/" or path == "/index.html":
@@ -1504,6 +1551,7 @@ def create_server(
     port: int = DEFAULT_PORT,
     state_path: Optional[Path] = None,
     workspace: Optional[Path] = None,
+    token: Optional[str] = None,
 ) -> ThreadingHTTPServer:
     if state_path is None:
         state_path = (workspace or Path.cwd()) / workspace_lib.STATE_DIR / "state.json"
@@ -1514,6 +1562,7 @@ def create_server(
     httpd = _HTTPServer((host, port), BoundHandler)  # bind first: a taken port must not touch storage
     BoundHandler.store = StateStore(state_path, workspace)
     BoundHandler.engine = DiffusionEngine(BoundHandler.store)
+    BoundHandler.token = token
     return httpd
 
 
@@ -1562,14 +1611,16 @@ def main(argv: Optional[List[str]] = None) -> None:
     if args.git_exclude:
         workspace_lib.ensure_git_excluded(workspace)
     lock = _lock_workspace(workspace)  # noqa: F841 (released when the process exits)
+    # Reachable from other devices: they must present a fresh secret, printed only to this machine.
+    token = None if _is_loopback(host) or host == "localhost" else secrets.token_urlsafe(18)
 
     if args.port is not None:
         if args.port and workspace_lib.port_in_use(args.port):
             raise SystemExit(f"[Diffusion Interface] Port {args.port} is already in use")
-        httpd = create_server(host=host, port=args.port, state_path=state_path, workspace=workspace)
+        httpd = create_server(host=host, port=args.port, state_path=state_path, workspace=workspace, token=token)
     else:
         preferred = workspace_lib.read_server_info(workspace).get("port")
-        httpd = _create_on_free_port(host, preferred, state_path=state_path, workspace=workspace)
+        httpd = _create_on_free_port(host, preferred, state_path=state_path, workspace=workspace, token=token)
 
     store = httpd.RequestHandlerClass.store
     port = httpd.server_address[1]
@@ -1582,6 +1633,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         "port": port,
         "pid": os.getpid(),
         "server_id": store.server_id,
+        **({"token": token} if token else {}),
     })
     if args.agent_connected:
         store.register_agent_heartbeat(os.environ.get("DIFFUSION_INTERFACE_AGENT_NAME", DEFAULT_AGENT_NAME), mode="agent_bridge")

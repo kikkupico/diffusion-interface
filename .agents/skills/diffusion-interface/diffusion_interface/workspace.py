@@ -58,6 +58,7 @@ def write_server_info(workspace: Path, info: Dict[str, Any]) -> None:
     target = server_file(workspace)
     tmp = target.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(info, indent=2), encoding="utf-8")
+    os.chmod(tmp, 0o600)  # it may hold the LAN access token
     os.replace(tmp, target)
 
 
