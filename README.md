@@ -189,36 +189,23 @@ python3 $B listen     # block until the user taps ✦
 python3 $B push --job-id <id> --title "…" --content-file out.html
 ```
 
-### Emacs
+### Text editors (Emacs, Neovim)
 
-Documents can live in Emacs instead of the browser, as Org (the default) or Markdown. Ask your
-agent to open the diffusion interface in Emacs, or start it yourself:
+Documents can live in Emacs or Neovim instead of the browser, as Org or Markdown. The editor
+clients are a separate project, **[diffusion-editors](https://github.com/kikkupico/diffusion-editors)**:
+install it, then ask your agent to open the diffusion interface in Emacs or Neovim, or start it
+yourself:
 
 ```bash
-bash .agents/skills/diffusion-interface/scripts/start_server.sh --ui emacs                         # Org
-bash .agents/skills/diffusion-interface/scripts/start_server.sh --ui emacs --emacs-format markdown
+bash .agents/skills/diffusion-interface/scripts/start_server.sh --ui emacs     # Org
+bash .agents/skills/diffusion-interface/scripts/start_server.sh --ui nvim      # Markdown
 ```
 
-Emacs documents are native: the agent writes each pass straight in Org or Markdown, the versions
+Editor documents are native: the agent writes each pass straight in Org or Markdown, the versions
 are saved as `.org` or `.md` files, and nothing is converted. They are kept apart from the
-browser's HTML documents, and each side only lists its own. It needs Emacs 27.1 or later.
-
-It uses your running Emacs through `emacsclient` if it has a server, else it starts a new Emacs.
-Add `--emacs-terminal` for Emacs in the terminal (`emacs -nw`): inside tmux it opens in a new pane
-above your agent (`--tmux-split below|left|right` to change that); elsewhere it prints the command
-to run. Set `DIFFUSION_INTERFACE_UI=emacs` (plus `DIFFUSION_INTERFACE_EMACS_FORMAT=markdown` or
-`DIFFUSION_INTERFACE_EMACS_TERMINAL=1`) to make those the defaults.
-
-`C-x C-s` saves hand edits and `C-c C-c` is ✦. In Org, `C-c C-c` keeps its Org meaning in
-tables, lists and source blocks. Everything else is under `C-c _`: `t` shows the version tree
-(RET opens a version, `=` diffs it against its parent, `r` gives another take), `;` comments on
-the region, `o` opens another document and `n` starts one (`C-u` to pick its format). `//` lines
-steer the next pass, as in the browser (`>>` works too in Org; in Markdown it is a quote).
-`C-h m` lists every key.
-
-To load it from your own config instead, use
-[`diffusion.el`](.agents/skills/diffusion-interface/emacs/diffusion.el) and `M-x diffusion`
-(`C-u M-x diffusion` asks for the server URL).
+browser's HTML documents. `--editor-format org|markdown` picks the format, and
+`DIFFUSION_INTERFACE_UI=emacs` makes an editor the default. Keys and setup are in the
+[diffusion-editors README](https://github.com/kikkupico/diffusion-editors#readme).
 
 ## Development
 

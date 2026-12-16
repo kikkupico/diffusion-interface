@@ -1,6 +1,5 @@
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -512,30 +511,6 @@ class TestWorkspaces(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("No Diffusion Interface server running", res.stderr)
 
-    def test_ui_emacs_opens_the_page_in_emacs(self) -> None:
-        a = self.repo("a")
-        bin_dir = self.root / "bin"
-        bin_dir.mkdir()
-        args_file = self.root / "emacs-args.txt"
-        # No Emacs server (so the user's real one is never touched), then a new Emacs that stays up.
-        (bin_dir / "emacsclient").write_text("#!/bin/sh\nexit 1\n")
-        (bin_dir / "emacs").write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args_file}'\nsleep 5\n")
-        for f in bin_dir.iterdir():
-            f.chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("DIFFUSION_INTERFACE_")}
-        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
-        res = subprocess.run([sys.executable, str(SKILL_DIR / "scripts" / "start_server.py"),
-                              "--ui", "emacs", "--emacs-format", "markdown"],
-                             cwd=a, env=env, capture_output=True, text=True, timeout=40)
-        info = ws.read_server_info(a)
-        self.addCleanup(self.stop, info["pid"])
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("Opened in a new Emacs", res.stdout)
-        expr = args_file.read_text().splitlines()[1]
-        self.assertIn(str(SKILL_DIR / "emacs" / "diffusion"), expr)
-        self.assertIn("(setq diffusion-format (quote markdown))", expr)
-        self.assertIn(f':{info["port"]}")', expr)
-
     def _start_with_fake_tools(self, cwd: Path, tools: dict, extra_env: dict, *args: str):
         bin_dir = self.root / "bin"
         bin_dir.mkdir(exist_ok=True)
@@ -543,7 +518,7 @@ class TestWorkspaces(unittest.TestCase):
             (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
             (bin_dir / name).chmod(0o755)
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith("DIFFUSION_INTERFACE_") and k not in ("TMUX", "TMUX_PANE")}
+               if not k.startswith(("DIFFUSION_INTERFACE_", "DIFFUSION_EDITORS_"))}
         env.update(extra_env)
         env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
         res = subprocess.run([sys.executable, str(SKILL_DIR / "scripts" / "start_server.py"), *args],
@@ -552,36 +527,25 @@ class TestWorkspaces(unittest.TestCase):
         self.addCleanup(self.stop, info["pid"])
         return res, info
 
-    def test_emacs_terminal_splits_the_tmux_pane(self) -> None:
+    def test_ui_emacs_hands_off_to_diffusion_editors(self) -> None:
         a = self.repo("a")
-        args_file = self.root / "tmux-args.txt"
+        args_file = self.root / "launcher-args.txt"
+        # The launcher is run with this Python, so the stand-in is a Python script.
+        launcher = f"import sys; open({str(args_file)!r}, 'w').write('\\n'.join(sys.argv[1:]))"
         res, info = self._start_with_fake_tools(
-            a, {"emacs": "exit 0", "tmux": f"printf '%s\\n' \"$@\" > '{args_file}'"},
-            {"TMUX": "/tmp/fake-tmux,1,0", "TMUX_PANE": "%7"}, "--ui", "emacs", "--emacs-terminal")
+            a, {"diffusion-editor": launcher}, {"DIFFUSION_INTERFACE_EMACS_FORMAT": "markdown"},
+            "--ui", "emacs", "--emacs-terminal")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("new tmux pane above", res.stdout)
-        tmux_args = args_file.read_text().splitlines()
-        self.assertEqual(tmux_args[:5], ["split-window", "-v", "-b", "-t", "%7"])
-        self.assertIn(" -nw --eval ", tmux_args[-1])
-        self.assertIn("(quote org)", tmux_args[-1])
-        self.assertIn(f':{info["port"]}', tmux_args[-1])
+        self.assertEqual(args_file.read_text().splitlines(),
+                         ["emacs", "--url", f"http://127.0.0.1:{info['port']}", "--tmux-split", "above",
+                          "--format", "markdown", "--terminal"])
 
-    def test_emacs_terminal_outside_tmux_prints_the_command(self) -> None:
+    def test_ui_nvim_without_diffusion_editors_says_how_to_get_it(self) -> None:
         a = self.repo("a")
-        res, _ = self._start_with_fake_tools(a, {"emacs": "exit 0", "tmux": "exit 1"}, {},
-                                             "--ui", "emacs", "--emacs-terminal")
+        res, _ = self._start_with_fake_tools(a, {}, {"PATH": "/usr/bin:/bin", "HOME": str(self.root)}, "--ui", "nvim")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("Not running inside tmux", res.stderr)
-        self.assertIn(" -nw --eval ", res.stderr)
-
-    @unittest.skipUnless(shutil.which("emacs"), "Emacs not installed")
-    def test_emacs_package_byte_compiles_cleanly(self) -> None:
-        src = self.root / "diffusion.el"
-        src.write_text((SKILL_DIR / "emacs" / "diffusion.el").read_text())
-        res = subprocess.run(["emacs", "-Q", "--batch", "-L", str(self.root), "-f", "batch-byte-compile", str(src)],
-                             capture_output=True, text=True, timeout=60)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertNotIn("Warning", res.stderr)
+        self.assertIn("need diffusion-editors", res.stderr)
+        self.assertIn("Started server", res.stdout)
 
 
 if __name__ == "__main__":

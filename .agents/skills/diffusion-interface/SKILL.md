@@ -2,7 +2,7 @@
 name: diffusion-interface
 description: >-
   A diffusion-style interface to you (the agent): instead of chatting, the user
-  works on a single page in a local web UI (or in Emacs, as Org or Markdown)
+  works on a single page in a local web UI (or in Emacs or Neovim, as Org or Markdown)
   and taps ✦ to have you refine the whole page in one pass, steering the next
   pass with `//` comments and hand edits, and keeping every pass in a branching
   version tree. Use this skill when
@@ -39,17 +39,20 @@ bash <skill-dir>/scripts/start_server.sh
   the **URL**, the **workspace**, and a **Bridge** command that works from any directory.
 - The port is the one last used here, else the first free one from 8765. `--port N` forces one.
 - `--workspace PATH` picks another project. `--no-browser` skips opening the page.
-- `--ui emacs` opens the page in Emacs instead of the browser: in the user's running Emacs through
-  `emacsclient` if it has a server, else in a new Emacs. Emacs documents are **Org** (the default)
-  or **Markdown** (`--emacs-format markdown`) and are kept apart from the browser's HTML ones. Use it
-  when the user asks for Emacs, Org or Markdown, or has set `DIFFUSION_INTERFACE_UI=emacs` (and
-  `DIFFUSION_INTERFACE_EMACS_FORMAT`). If Emacs can't be opened, the script prints an expression to
-  paste into `M-:`; pass it on.
-- Add `--emacs-terminal` (or `DIFFUSION_INTERFACE_EMACS_TERMINAL=1`) when the user wants Emacs in the
-  terminal: inside tmux it opens `emacs -nw` in a new pane split above yours (`--tmux-split
-  below|left|right` puts it elsewhere). Outside tmux it prints
-  the command for the user to run in a terminal of their own; pass it on, and don't run it
-  yourself, since it would take over your terminal.
+- `--ui emacs` or `--ui nvim` opens the page in a text editor instead of the browser, through
+  [diffusion-editors](https://github.com/kikkupico/diffusion-editors), a separate install that holds
+  the editor clients. Editor documents are **Org** or **Markdown** (`--editor-format org|markdown`;
+  the default is Org in Emacs, Markdown in Neovim) and are kept apart from the browser's HTML ones.
+  Use it when the user asks for Emacs, Neovim, Org or Markdown, or has set
+  `DIFFUSION_INTERFACE_UI` (and `DIFFUSION_INTERFACE_EDITOR_FORMAT`). If diffusion-editors isn't
+  installed, the script says so and the server still runs: tell the user, and offer the browser.
+- Emacs opens in the user's running Emacs through `emacsclient` if it has a server, else in a new
+  Emacs. If it can't be opened, the script prints an expression to paste into `M-:`; pass it on.
+- Neovim, and Emacs with `--editor-terminal` (or `DIFFUSION_INTERFACE_EDITOR_TERMINAL=1`), run in a
+  terminal: inside tmux they open in a new pane split above yours (`--tmux-split
+  below|left|right` puts it elsewhere). Outside tmux the script prints the command for the user to
+  run in a terminal of their own; pass it on, and don't run it yourself, since it would take over
+  your terminal.
 - `--restart` stops this workspace's running server first and starts a fresh one on the same port,
   keeping the documents. Use it when the user asks to restart, after the skill was updated, or to
   change `--port`/`--lan` on a running server. Restart the listener (Step 3) afterwards.
@@ -63,7 +66,7 @@ bash <skill-dir>/scripts/start_server.sh
 - It only listens on this machine. `--lan` lets other devices on the network connect; only use it
   when the user asks for phone access. Other devices then need a secret access token: the script
   prints a private link containing it. Give that link to the user alone, and never post it
-  anywhere. Requests from this machine (you, Emacs, the local browser) need no token.
+  anywhere. Requests from this machine (you, a text editor, the local browser) need no token.
 - The server needs normal network/filesystem access. If your harness sandboxes commands,
   run this one unsandboxed.
 - Set `DIFFUSION_INTERFACE_AGENT_NAME` (e.g. `"Claude Code"`) to label yourself in the UI.
@@ -92,6 +95,14 @@ If the page was opened in Emacs (`--ui emacs`), explain the Emacs workflow inste
 - **Explore** with `C-c _ t`, the version tree: RET opens a version, `=` diffs it with its parent,
   `r` gives another take. `C-c _ k` cancels a running pass; `C-h m` lists every key.
 - In Org, `C-c C-c` keeps its Org meaning inside tables, lists and source blocks.
+
+If it was opened in Neovim (`--ui nvim`), explain the Neovim workflow instead:
+
+- **Write** rough notes in the page (Markdown, or Org), then run `:Diffusion diffuse` (or
+  `<LocalLeader>dc`) for ✦. `:w` saves hand edits.
+- **Steer** with `//` lines, or select text and press `<LocalLeader>d;` to comment on it.
+- **Explore** with `:Diffusion tree`: `<CR>` opens a version, `=` diffs it with its parent, `r`
+  gives another take. `:Diffusion cancel` cancels a running pass; `:Diffusion <Tab>` lists the rest.
 
 ## Step 3: Listen for diffusion requests
 
@@ -143,10 +154,10 @@ and mention it to the user in chat.
      `<img src="https://…" alt="…">`, `<mark>`, `<strong>`, `<em>`. Don't include `<html>`,
      `<head>` or `<body>`. Don't use scripts, inline styles or code fences. The UI strips
      scripts and styles anyway.
-   - `org`: an **Org document**, edited in Emacs. Use `*` headings, paragraphs, `-` lists,
+   - `org`: an **Org document**, edited in a text editor. Use `*` headings, paragraphs, `-` lists,
      `| tables |`, `#+begin_quote`/`#+begin_src` blocks, `*bold*`, `/italic/`, `[[links]]`.
      No HTML, no Markdown, no code fences around the whole page.
-   - `markdown`: **GitHub-flavored Markdown**, edited in Emacs. No HTML, no fence around the
+   - `markdown`: **GitHub-flavored Markdown**, edited in a text editor. No HTML, no fence around the
      whole page.
 3. Save it to a file and push it:
    ```bash

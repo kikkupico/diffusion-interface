@@ -44,7 +44,7 @@ BLANK_TITLES = ("Blank Seed Canvas", "Diffusion Interface Workspace", "Untitled 
 
 
 DEFAULT_AGENT_NAME = "Agent"
-# A document's format is fixed when it is created: the browser makes HTML pages, Emacs makes Org or
+# A document's format is fixed when it is created: the browser makes HTML pages, text editors make Org or
 # Markdown ones. The agent writes each pass in the document's own format; nothing is converted.
 DOC_FORMATS = ("html", "org", "markdown")
 FORMAT_EXTENSIONS = {"html": "html", "org": "org", "markdown": "md"}
@@ -1254,7 +1254,7 @@ def _cookie(header: Optional[str], name: str) -> Optional[str]:
 
 def request_authorized(token: Optional[str], client_ip: str, headers: Any, path: str, query: str) -> bool:
     """Whether a request may be served. With --lan the server has an access token: requests from this
-    machine (the agent bridge, Emacs, the local browser) need none, but every request from another
+    machine (the agent bridge, a text editor, the local browser) need none, but every request from another
     device must carry it, so nobody else on the network can read pages or queue text for the agent."""
     if not token or _is_loopback(client_ip):
         return True
